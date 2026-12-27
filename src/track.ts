@@ -32,7 +32,15 @@ const routes: Record<CircuitId, number[][]> = {
     [-1220,47,-247],[-893,53,-215],[-613,48,-383],[-286,60,-405],[-68,66,-258]
   ]
 };
+export interface Jump { start:number; end:number; ramp:number; rise:number }
+const launches:Record<CircuitId,number[]>={
+  spindle:[.115,.389,.893],
+  desert:[.153,.383,.584],
+  industrial:[.136,.390,.585]
+};
+
 export class Track {
+  readonly jumps:Jump[];
   readonly sectors: string[];
   readonly curve: THREE.CatmullRomCurve3;
   readonly length: number;
@@ -44,16 +52,40 @@ export class Track {
     this.curve = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)), true, 'centripetal');
     this.curve.arcLengthDivisions = 6000;
     this.curve.updateArcLengths(); this.length = this.curve.getLength();
+    // Snap both lips to the two-frame spacing of the deck and barrier meshes.
+    const stride=2*this.length/this.resolution;
+    const snap=(metres:number)=>Math.round(metres/stride)*stride;
+    this.jumps=launches[id].map((u,i)=>{
+      const start=snap(u*this.length);
+      return {start,end:start+snap([184,256,316][i]),ramp:snap(144),rise:21+4*i};
+    });
     for (let i=0;i<this.resolution;i++) {
       const u = i/this.resolution, tangent = this.curve.getTangentAt(u).normalize();
       const a = this.curve.getTangentAt(wrap(u-0.001,1)), b = this.curve.getTangentAt(wrap(u+0.001,1));
       const curvature = (b.x*a.z-b.z*a.x)/(0.002*this.length);
+      const d=u*this.length, position=this.curve.getPointAt(u);
+      for(const jump of this.jumps){
+        const x=d-jump.start;
+        if(x < -jump.ramp || d>jump.end)continue;
+        // The physical takeoff is a quadratic kicker. In the void the spline
+        // remains a continuous reference for steering and the flight arc.
+        if(x<=0) {
+          const t=1+x/jump.ramp;
+          position.y+=jump.rise*t*t;
+          tangent.y+=2*t*jump.rise/jump.ramp;
+        }else{
+          const t=x/(jump.end-jump.start);
+          position.y+=jump.rise*(1-t*t*(3-2*t));
+          tangent.y+=2*jump.rise/jump.ramp*(1-THREE.MathUtils.smoothstep(x,0,70));
+        }
+        tangent.normalize();
+      }
       const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), tangent).normalize();
       const up = new THREE.Vector3().crossVectors(tangent, right).normalize();
       const rotation = new THREE.Quaternion();
       const smooth = (t:number) => {t=clamp(t,0,1);return t*t*(3-2*t);};
       const narrowing = smooth((u-.45)/.025)*(1-smooth((u-.55)/.025));
-      this.frames.push({ position:this.curve.getPointAt(u), tangent, right, up, rotation, curvature, width:32-10*narrowing, bank:0, u });
+      this.frames.push({ position, tangent, right, up, rotation, curvature, width:48-12*narrowing, bank:0, u });
     }
     // Smooth abrupt spline-knot transitions in the deck and camera only.
     // Preserve the unsmoothed curvature used by steering, centrifugal drift and AI.
@@ -67,6 +99,10 @@ export class Track {
       }
       const grid = THREE.MathUtils.smoothstep(Math.min(f.u,1-f.u)*this.length,35,130);
       f.bank = grid * clamp(turn * 95 / ((radius+1)**2), -.48, .48);
+      for(const jump of this.jumps){
+        const x=f.u*this.length;
+        f.bank*=THREE.MathUtils.smoothstep(Math.max(jump.start-x,x-jump.end-100),0,120);
+      }
       f.right.applyAxisAngle(f.tangent,f.bank);
       f.up.crossVectors(f.tangent,f.right).normalize();
       f.rotation.setFromRotationMatrix(basis.makeBasis(f.right,f.up,f.tangent));

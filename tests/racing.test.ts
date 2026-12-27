@@ -6,7 +6,18 @@ const track=new Track();
 const progress=():Progress=>({distance:0,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0});
 
 describe('The Spindle geometry',()=>{
-  it('has stable arc-length sampling',()=>{for(let d=0;d<track.length-10;d+=10){const span=track.sample(d).position.distanceTo(track.sample(d+10).position);expect(span).toBeGreaterThan(9.8);expect(span).toBeLessThan(10.2);}});
+  it('preserves arc-length sampling along the racing line beneath the ramps',()=>{
+    for(let d=0;d<track.length-10;d+=10){
+      // Measure progress on the route. The raised deck adds vertical travel.
+      const a=track.sample(d).position,b=track.sample(d+10).position;
+      if(track.jumps.some(j=>d+10>=j.start-j.ramp && d<=j.end)){
+        a.y=track.curve.getPointAt(d/track.length).y;
+        b.y=track.curve.getPointAt((d+10)/track.length).y;
+      }
+      const span=a.distanceTo(b);
+      expect(span).toBeGreaterThan(9.8);expect(span).toBeLessThan(10.2);
+    }
+  });
   it('has orthonormal, nondegenerate frames and no vertical singularity',()=>{for(const f of track.frames){expect(f.right.length()).toBeCloseTo(1,5);expect(f.up.length()).toBeCloseTo(1,5);expect(f.tangent.dot(f.right)).toBeCloseTo(0,5);expect(f.tangent.dot(f.up)).toBeCloseTo(0,5);expect(Math.abs(f.tangent.y)).toBeLessThan(.9);expect(f.rotation.length()).toBeCloseTo(1,5);}});
   it('closes continuously across the seam',()=>{const a=track.sample(track.length-.01),b=track.sample(.01);expect(a.position.distanceTo(b.position)).toBeLessThan(.03);expect(a.rotation.angleTo(b.rotation)).toBeLessThan(.01);expect(a.width).toBe(b.width);});
   it('repeats seeded scenery consistently',()=>{const a=seededRandom(3017),b=seededRandom(3017);expect(Array.from({length:100},a)).toEqual(Array.from({length:100},b));});

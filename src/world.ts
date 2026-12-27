@@ -166,7 +166,7 @@ export class World {
     }
     // Fracture Vault: repeated octagonal pressure ribs surrounding the roadway.
     const vault=new Batch(alloy),violet=new Batch(glow(0xa9a0ff));
-    for(let d=this.track.length*.68;d<this.track.length*.88;d+=45){const f=this.track.sample(d);for(let j=0;j<8;j++){const a=j*Math.PI/4;const local=new T.Vector3(Math.cos(a)*26,Math.sin(a)*26+10,0).applyQuaternion(f.rotation).add(f.position);const q=f.rotation.clone().multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),a));vault.add(local,q,new T.Vector3(2.6,23,5));if(j%2===0)violet.add(local.clone().addScaledVector(f.tangent,-3),q,new T.Vector3(.25,18,.25));}}
+    for(let d=this.track.length*.68;d<this.track.length*.848;d+=45){const f=this.track.sample(d);for(let j=0;j<8;j++){const a=j*Math.PI/4;const local=new T.Vector3(Math.cos(a)*36,Math.sin(a)*36+10,0).applyQuaternion(f.rotation).add(f.position);const q=f.rotation.clone().multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),a));vault.add(local,q,new T.Vector3(2.6,31,5));if(j%2===0)violet.add(local.clone().addScaledVector(f.tangent,-3),q,new T.Vector3(.25,18,.25));}}
     vault.finish(this.scene);violet.finish(this.scene);
     // Orbital transit lanes. Move the light clusters as rigid formations in the far field.
     const convoys=[1,-1].map((s,i)=>{
@@ -189,7 +189,7 @@ export class World {
     for(let i=0;i<72;i++){const a=random()*Math.PI*2,r=2000+random()*1400;debris.add(new T.Vector3(Math.cos(a)*r,random()*600-300,Math.sin(a)*r),new T.Quaternion().setFromEuler(new T.Euler(random()*3,random()*3,0)),new T.Vector3(15+random()*60,10+random()*40,10+random()*45));}debris.finish(this.scene);
   }
   private hazards() {
-    GATES.forEach(u=>{const f=this.track.sample(u*this.track.length),g=new T.Group();g.position.copy(f.position);g.quaternion.copy(f.rotation);this.scene.add(g);for(const side of [-1,1])box(g,silver,[side*19,5,0],[3,10,7]);box(g,steel,[0,10,0],[41,2,7]);const moving=new T.Group();g.add(moving);g.traverse(o=>{if(o instanceof T.Mesh)o.castShadow=true;});box(moving,steel,[0,3,0],[8.5,6,3]);box(moving,amber,[0,5.3,-1.6],[8,.6,.1]);for(let i=0;i<4;i++){const b=box(moving,amber,[-3+i*2,2.9,-1.6],[.7,3.5,.1]);b.rotation.z=-.4;}
+    GATES.forEach(u=>{const f=this.track.sample(u*this.track.length),g=new T.Group();g.position.copy(f.position);g.quaternion.copy(f.rotation);this.scene.add(g);for(const side of [-1,1])box(g,silver,[side*(f.width/2+3),5,0],[3,10,7]);box(g,steel,[0,10,0],[f.width+9,2,7]);const moving=new T.Group();g.add(moving);g.traverse(o=>{if(o instanceof T.Mesh)o.castShadow=true;});box(moving,steel,[0,3,0],[8.5,6,3]);box(moving,amber,[0,5.3,-1.6],[8,.6,.1]);for(let i=0;i<4;i++){const b=box(moving,amber,[-3+i*2,2.9,-1.6],[.7,3.5,.1]);b.rotation.z=-.4;}
       moving.traverse(o=>{if(o instanceof T.Mesh)o.castShadow=true;});
       const beacon=new T.PointLight(0xff4c13,72,12,2);
       beacon.position.set(0,2.7,-2.4);moving.add(beacon);
@@ -217,13 +217,13 @@ export class World {
       // Ease the rendered craft inward at the rails, leaving the racing line unchanged.
       const rail=f.width*.5-1.9;
       const clearance=(i===0?1.92:1.32)+Math.max(0,Math.sign(lane)*r.slip)*5;
-      const visualLane=lane-Math.sign(lane)*clearance*T.MathUtils.smoothstep(Math.abs(lane),rail-6.5,rail);
+      const visualLane=lane-Math.sign(lane)*clearance*(1-Math.sin(Math.PI*r.air))*T.MathUtils.smoothstep(Math.abs(lane),rail-6.5,rail);
       const height=1.61+Math.sin(time*5.2+i)*.065;
       const roll=T.MathUtils.clamp(-r.lateralVelocity*.012,-.14,.14);
       c.group.position.copy(f.position).addScaledVector(f.right,visualLane).addScaledVector(f.up,height);
       c.group.quaternion.copy(f.rotation).multiply(new T.Quaternion().setFromEuler(new T.Euler(0,r.slip,roll)));
-      c.update(r,time,dt,height,roll,this.motion);
-      if(i===0&&(r.drifting||r.collisionCooldown>.39)&&dt>0){
+      c.update(r,time,dt,height,roll,this.motion,alpha);
+      if(i===0&&!r.air&&(r.drifting||r.collisionCooldown>.39)&&dt>0){
         for(let j=0;j<(r.drifting?3:11);j++){
           const k=this.particleCursor++%this.particleCount;
           const side=r.drifting?(j%2?1:-1):Math.sign(r.lane||1);

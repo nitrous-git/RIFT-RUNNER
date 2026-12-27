@@ -185,7 +185,18 @@ function deckFinish(theme:Theme,repeats:number) {
   return material;
 }
 
-function deck(scene:T.Scene,track:Track,theme:Theme) {
+// Mark missing *intervals* rather than collapsing the mesh at the ends of a
+// jump. The two lip vertices remain solid, including on odd-numbered samples.
+function missingSpans(track:Track){
+  const spans=new Uint8Array(track.resolution);
+  for(const jump of track.jumps){
+    spans.fill(1,Math.round(jump.start*track.resolution/track.length),
+      Math.round(jump.end*track.resolution/track.length));
+  }
+  return spans;
+}
+
+function deck(scene:T.Scene,track:Track,theme:Theme,gaps:Uint8Array) {
   const positions:number[]=[], uv:number[]=[], indices:number[]=[], colors:number[]=[];
   const repeats=Math.round(track.length/32);
   for(let i=0;i<=track.resolution;i++) {
@@ -198,7 +209,7 @@ function deck(scene:T.Scene,track:Track,theme:Theme) {
       const shade=.91+.145*Math.sin(f.u*Math.PI*78+side)+.085*Math.cos(f.u*Math.PI*132);
       colors.push(shade,shade,shade);
     }
-    if(i<track.resolution){
+    if(i<track.resolution && !gaps[i]){
       const j=i*2;
       indices.push(j,j+2,j+1,j+1,j+2,j+3);
     }
@@ -296,7 +307,7 @@ function housing() {
 
 // Cross-sections follow the bank and width of the simulation at both ends,
 // including the exposed bridge where the collision rails disappear.
-function rails(scene:T.Scene,track:Track,theme:Theme,steel:T.MeshStandardMaterial) {
+function rails(scene:T.Scene,track:Track,theme:Theme,steel:T.MeshStandardMaterial,gaps:Uint8Array) {
   const solid={p:[] as number[],c:[] as number[],i:[] as number[]};
   const uv:number[]=[];
   const lamps={p:[] as number[],c:[] as number[],i:[] as number[]};
@@ -314,8 +325,10 @@ function rails(scene:T.Scene,track:Track,theme:Theme,steel:T.MeshStandardMateria
     if(side>0)data.i.push(base,base+2,base+1,base+1,base+2,base+3);
     else data.i.push(base,base+1,base+2,base+1,base+3,base+2);
   }
-  for(let i=0;i<track.resolution;i+=2) {
-    const a=track.frames[i], b=track.frames[(i+2)%track.resolution];
+  for(let i=0;i<track.resolution;){
+    if(gaps[i]){i++;continue;}
+    const next=i+(i%2 || gaps[i+1] || i+1===track.resolution?1:2);
+    const a=track.frames[i], b=track.frames[next%track.resolution];
     const open=a.u>=.47 && a.u<.56;
     for(const side of [-1,1]) {
       strip(a,b,side,1.3,-.6,1.3,-2.5,graphite);
@@ -335,6 +348,7 @@ function rails(scene:T.Scene,track:Track,theme:Theme,steel:T.MeshStandardMateria
         strip(a,b,side,1.3,1.24,1.3,-.36,0x34414c);
       }
     }
+    i=next;
   }
   for(const data of [solid,lamps]) {
     const g=new T.BufferGeometry();
@@ -428,12 +442,12 @@ function hinge(structures:Structures,f:Frame,x:number,y:number,z:number,r:number
 }
 
 function catwalk(structures:Structures,f:Frame,y:number,z:number){
-  const tube=structures.tube(f);
-  for(const h of [.64,1.35])tube(-19,y+h,z,19,y+h,z,.074,0xa2aeb6);
-  for(let i=-9;i<=9;i++)tube(i*2,y-.24,z,i*2,y+1.4,z,.09,alloy);
+  const tube=structures.tube(f),edge=f.width/2+3;
+  for(const h of [.64,1.35])tube(-edge,y+h,z,edge,y+h,z,.074,0xa2aeb6);
+  for(let i=-edge+1;i<edge;i+=2)tube(i,y-.24,z,i,y+1.4,z,.09,alloy);
   for(const side of [-1,1]){
-    for(let j=0;j<7;j++){
-      const x=(2.5+j*2.4)*side;
+    for(let x0=2.5;x0+2.4<=edge+.5;x0+=2.4){
+      const x=x0*side;
       tube(x,y-.1,z,x+side*1.15,y-1.52,z,.13,alloy);
       tube(x+side*1.15,y-1.52,z,x+side*2.4,y-.1,z,.13,alloy);
     }
@@ -441,26 +455,28 @@ function catwalk(structures:Structures,f:Frame,y:number,z:number){
 }
 
 function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sector:number) {
-  const f=track.sample(track.length*sector/3), put=structures.place(f);
+  const d=track.length*sector/3;
+  if(track.jumps.some(j=>d>j.start-j.ramp-30 && d<j.end+140))return;
+  const f=track.sample(d), put=structures.place(f),half=f.width/2;
   const tube=structures.tube(f);
   const accent=new T.Color(theme.paint).getHex();
-  put(0,16.5,0,44,5.6,5,graphite);
-  put(0,19.5,0,47,.62,5.6,alloy);
-  put(0,13.6,0,39,.45,5.7,alloy);
+  put(0,16.5,0,f.width+12,5.6,5,graphite);
+  put(0,19.5,0,f.width+15,.62,5.6,alloy);
+  put(0,13.6,0,f.width+7,.45,5.7,alloy);
   catwalk(structures,f,19.77,-2.18);
-  for(const y of [13.78,19.32])tube(-17,y,-2.85,17,y,-2.85,.12,ivory);
+  for(const y of [13.78,19.32])tube(-half-1,y,-2.85,half+1,y,-2.85,.12,ivory);
   for(const side of [-1,1]) {
-    const x=side*20;
+    const x=side*(half+4);
     put(x,7,0,4.8,24,6.4,graphite);
     put(x,4,0,6,9,7.2,alloy);
     put(x,8,-3.8,2.9,17,.6,accent);
     put(x,9,-4.2,2.1,13,.6,graphite);
     put(x,9,-4.55,.42,12,.18,theme.light,0,true);
-    put(side*22.8,13,0,1.6,20,4,ivory,side*-.16);
-    put(side*16.8,11,0,1.3,8.7,5,alloy,side*.66);
-    put(side*16.8,11,-2.56,.22,6.6,.2,theme.light,side*.66,true);
-    hinge(structures,f,side*17.9,9.3,-3.25,1.12);
-    hinge(structures,f,side*15.9,13.6,-2.92,.79);
+    put(side*(half+6.8),13,0,1.6,20,4,ivory,side*-.16);
+    put(side*(half+.8),11,0,1.3,8.7,5,alloy,side*.66);
+    put(side*(half+.8),11,-2.56,.22,6.6,.2,theme.light,side*.66,true);
+    hinge(structures,f,side*(half+1.9),9.3,-3.25,1.12);
+    hinge(structures,f,side*(half-.1),13.6,-2.92,.79);
     for(const k of [-1,1]){
       const u=x+k*1.72;
       tube(u,0,-3.75,u,18,-3.75,.22,0x647982);
@@ -469,11 +485,16 @@ function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sect
     }
     for(let j=0;j<4;j++){
       put(x,17+j*.62,-3.34,3.8,.3,.6,alloy);
-      put(side*(12+j*2),19.9,0,1.1,.8,5,graphite);
+      put(side*(half-4+j*2),19.9,0,1.1,.8,5,graphite);
       put(side*(7+j*2.25),13.2,0,1.7,.25,4,0xb7eaff,0,true);
     }
-    put(side*23.7,24,0,.18,6,.18,graphite);
-    put(side*23.7,27,0,.29,.41,.29,warning,0,true);
+    put(side*(half+7.7),24,0,.18,6,.18,graphite);
+    put(side*(half+7.7),27,0,.29,.41,.29,warning,0,true);
+    // Flanking ribbed LED panels complete the wider timing tower.
+    for(let j=0;j<4;j++){
+      put(side*(16.2+j*1.58),16.5,-2.64,.89,3.5,.27,alloy,side*.28);
+      put(side*(16.2+j*1.58),16.5,-2.84,.32,2.9,.22,theme.light,side*.28,true);
+    }
   }
   if(!sector) {
     put(0,12.4,0,11,2.1,2,graphite);
@@ -529,15 +550,15 @@ function launchLights(scene:T.Scene,track:Track) {
 }
 
 function startingGrid(scene:T.Scene,track:Track) {
-  const ctx=canvas(512,1280);
-  for(let j=0;j<2;j++)for(let i=0;i<20;i++){
+  const width=track.frames[0].width*16, ctx=canvas(width,1280);
+  for(let j=0;j<2;j++)for(let i=0;i<Math.floor(width/24);i++){
     ctx.fillStyle=(j+i)%2?'#ebe9d9':'#1b2229';
-    ctx.fillRect(16+i*24,40+j*24,24,24);
+    ctx.fillRect(i*24,40+j*24,24,24);
   }
   ctx.lineWidth=3;ctx.strokeStyle=ctx.fillStyle='#f2f3e7';
   ctx.font='italic 900 37px Arial';ctx.textAlign='center';
   for(let i=0;i<6;i++){
-    const x=i%2?176:336, y=16*(40+13*Math.floor(i/2));
+    const x=width*.5+(i%2?-80:80), y=16*(40+13*Math.floor(i/2));
     ctx.strokeRect(x-66,y-89,132,161);
     ctx.fillText('0'+(i+1),x,y-102);
   }
@@ -561,24 +582,142 @@ function startingGrid(scene:T.Scene,track:Track) {
   m.receiveShadow=true;scene.add(m);
 }
 
+// Both ends of the broken viaduct have a capped box girder. Beacon height
+// rises toward the launch lip and falls away from the touchdown threshold.
+function jumpFixtures(track:Track,structures:Structures){
+  for(const {start,end,ramp} of track.jumps)for(const launch of [true,false]){
+    const d=launch?start:end, sign=launch?-1:1;
+    const color=launch?0x36ffe3:0xffb443;
+    const lip=track.sample(d), put=structures.place(lip), tube=structures.tube(lip);
+    put(0,-2.64,sign*1.6,lip.width+2.6,5.18,3.2,graphite);
+    put(0,-.45,sign*.35,lip.width+2.4,.8,.7,alloy);
+    put(0,-4.94,sign*.62,lip.width+4,.66,1.24,alloy);
+    for(let i=-4;i<=4;i++){
+      const x=i*lip.width/9;
+      put(x,-1.61,.1*sign,4.76,1.08,.8,color,0,true);
+      for(const s of [-1,1])tube(x,-4.6,0,x+s*2.3,-2.45,0,.19,alloy);
+    }
+    for(let i=0;i<5;i++){
+      const f=track.sample(d+sign*(4+i*Math.min(27,ramp/5)));
+      const mount=structures.place(f), pipe=structures.tube(f);
+      const height=i===0?(launch?17:26):12-i*1.95;
+      for(const side of [-1,1]){
+        const x=side*(f.width/2+2.2);
+        mount(x,-1,0,3.8,6.4,5.8,graphite);
+        mount(x,1.9,0,3.46,1.35,5.16,alloy);
+        mount(x,height*.5,0,1.98,height,2.95,0x263b49);
+        mount(x,height*.55,-1.51,1.28,height*.83,.31,color,0,true);
+        mount(x-side*.98,height*.55,0,.17,height*.8,1.48,color,0,true);
+        mount(x,height,0,2.42,.84,3.26,ivory);
+        mount(x,height+.65,0,1.26,.72,1.56,color,0,true);
+        pipe(x+side*1.32,1,0,x+side*.92,height,0,.29,alloy);
+        if(i===0){
+          // Outside the running surface, preserving the full width in flight.
+          mount(x+side*1.56,height*.44,0,1.12,height*.93,2.6,alloy,-side*.095);
+          for(let k=0;k<4;k++)mount(x,height*(.24+k*.17),-.2,2.3,.42,3.26,graphite);
+          pipe(x+side*.64,height,0,x+side*.64,height+4,0,.12,0xbfcacb);
+          mount(x+side*.64,height+4,0,.39,.64,.39,warning,0,true);
+        }
+      }
+    }
+  }
+}
+
+// One mesh, using the same triangles as the banked road. No alpha texture,
+// no planes hanging over the gap, and a fixed metre spacing on every map.
+function jumpGuidance(scene:T.Scene,track:Track){
+  const p:number[]=[],uv:number[]=[],indices:number[]=[];
+  const step=track.length/track.resolution;
+  function paint(first:number,last:number,origin:number){
+    for(let i=first;i<=last;i++){
+      const f=track.frames[i], base=p.length/3;
+      for(const s of [-1,1]){
+        const v=f.position.clone().addScaledVector(f.right,f.width*s/2);
+        p.push(v.x,v.y,v.z);uv.push(s,i*step-origin);
+      }
+      if(i!==first)indices.push(base-2,base,base-1,base-1,base,base+1);
+    }
+  }
+  for(const {start,end,ramp} of track.jumps){
+    paint(Math.round((start-ramp)/step),Math.round(start/step),start);
+    paint(Math.round(end/step),Math.round((end+133)/step),end);
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(p,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g.setIndex(indices);
+  const material=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2,
+    uniforms:{clock:{value:0}},
+    vertexShader:`
+      varying vec2 mark;
+      varying float depth;
+      void main(){
+        mark=uv;
+        vec4 view=modelViewMatrix*vec4(position,1.);
+        depth=-view.z;gl_Position=projectionMatrix*view;
+      }`,
+    fragmentShader:`
+      varying vec2 mark;
+      varying float depth;
+      uniform float clock;
+      float band(float d,float width){
+        float aa=clamp(fwidth(d),.018,.6);
+        return 1.-smoothstep(width-aa,width+aa,abs(d));
+      }
+      void main(){
+        float x=abs(mark.x), d=mark.y;
+        bool launch=d<0.;
+        vec3 neon=launch?vec3(.06,2.55,1.72):vec3(2.9,1.35,.18);
+        float lanes=1.-smoothstep(.63,.69,x);
+        float phase=mod(d+x*12.+15.,18.)-9.;
+        float arrow=lanes*max(band(phase,1.32),band(phase+3.12,.31));
+        float edge=band(x-.785,.016)*max(.46,step(.28,fract(d/12.)));
+        float ticks=band(x-.7,.049)*band(mod(d+1.5,6.)-3.,.53);
+        float threshold=band(abs(d)-1.38,.91)*step(.14,fract(x*13.));
+        float landing=band(x-.37,.046)*band(mod(d+6.,22.)-11.,6.);
+        float guidance=launch?arrow:landing;
+        float lamp=max(max(edge,ticks),max(threshold,guidance));
+        float pulse=.65+.35*cos(.105*d-clock*4.);
+        float underlay=launch?lanes*band(phase+.66,3.6)*.48:.0;
+        float fade=(1.-smoothstep(100.,132.,abs(d)))*(1.-smoothstep(220.,850.,depth));
+        float opacity=max(lamp,underlay)*fade;
+        vec3 color=mix(vec3(.009,.025,.035),neon*pulse,lamp);
+        gl_FragColor=vec4(color,opacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
+  const mesh=new T.Mesh(g,material);
+  mesh.renderOrder=-1;scene.add(mesh);
+  return material;
+}
+
 export function addRaceway(scene:T.Scene,track:Track) {
   const theme=themes[track.id], structures=new Structures();
-  deck(scene,track,theme);
+  const gaps=missingSpans(track);
+  deck(scene,track,theme,gaps);
   const steel=casingFinish();
-  rails(scene,track,theme,steel);
+  rails(scene,track,theme,steel,gaps);
   startingGrid(scene,track);
+  jumpFixtures(track,structures);
+  const guidance=jumpGuidance(scene,track);
   for(let sector=0;sector<3;sector++)portal(scene,track,structures,theme,sector);
   const accent=new T.Color(theme.paint).getHex();
   const random=seededRandom(8325);
   for(let d=12,j=0;d<track.length;d+=16,j++) {
+    if(track.jumps.some(jump=>d>jump.start-8 && d<jump.end+8))continue;
     const f=track.sample(d),put=structures.place(f),tube=structures.tube(f),half=f.width/2;
     const exposed=f.u>.47&&f.u<.56;
     if(j%3===0){
       put(0,-3.4,0,f.width+8,2.4,3.6,graphite);
       put(0,-4.8,0,f.width+6,.62,4,alloy);
-      for(const s of [-1,1])put(s*8,-9,0,2,16,3.4,alloy,s*-.96);
+      for(const s of [-1,1])put(s*(half-8),-9,0,2,16,3.4,alloy,s*-.96);
     }
     if(exposed)continue;
+    // Leave the whole approach, flight and touchdown zone clear of overhead
+    // furniture, including sunshades extending 25 metres beyond their bases.
+    if(track.jumps.some(jump=>d>=jump.start-jump.ramp-36 && d<=jump.end+140))continue;
     for(const s of [-1,1]){
       const edge=s*(half+.85);
       put(edge,.21,0,1.44,2.42,1.55,0x374652);
@@ -672,35 +811,35 @@ export function addRaceway(scene:T.Scene,track:Track) {
       put(x,5,-2.4,2.56,9,.32,alloy);
       put(x,5,-2.63,1.9,6,.31,accent);
       put(x,5,-2.86,.3,4,.26,theme.light,0,true);
-      put(s*21.85,8,0,1.3,18,2.3,alloy,s*-.11);
+      put(s*(half+5.85),8,0,1.3,18,2.3,alloy,s*-.11);
       put(x,11,0,4.3,.95,5.1,alloy);
       put(x,11.7,0,3.6,.42,4.7,theme.light,0,true);
       put(x,14,0,3.9,5.6,4.3,graphite);
-      hinge(structures,f,s*19.15,12.45,-2.57,1.05);
-      hinge(structures,f,s*13.65,17.55,-2.33,.83);
+      hinge(structures,f,s*(half+3.15),12.45,-2.57,1.05);
+      hinge(structures,f,s*(half-2.35),17.55,-2.33,.83);
       for(const k of [-1,1]){
         const u=x+k*1.32;
         tube(u,.65,-2.4,u,10.8,-2.4,.185,0x98a3ab);
         for(let i=0;i<4;i++)tube(u,1+i*2.75,-2.4,u,1.4+i*2.75,-2.4,.25,graphite);
-        tube(s*18.1,13.7+k*.7,-2.25,s*14.6,16.6+k*.7,-2.25,.12,ivory);
+        tube(s*(half+2.1),13.7+k*.7,-2.25,s*(half-1.4),16.6+k*.7,-2.25,.12,ivory);
       }
-      tube(s*24.9,20.68,0,s*11.7,20.36,0,.17,alloy);
-      put(s*16.4,15,0,2,10.8,4.2,alloy,s*.86);
-      put(s*16.4,15,-2.25,.48,8,.3,theme.light,s*.86,true);
+      tube(s*(half+8.9),20.68,0,s*(half-4.3),20.36,0,.17,alloy);
+      put(s*(half+.4),15,0,2,10.8,4.2,alloy,s*.86);
+      put(s*(half+.4),15,-2.25,.48,8,.3,theme.light,s*.86,true);
       for(let i=0;i<5;i++)put(x,12.5+i*.77,-2.26,3.6,.31,.4,alloy);
-      put(s*23.8,9,0,1.6,25,3.6,graphite,-s*.14);
-      put(s*25,18,-2,1,5,.35,accent,-s*.14);
+      put(s*(half+7.8),9,0,1.6,25,3.6,graphite,-s*.14);
+      put(s*(half+9),18,-2,1,5,.35,accent,-s*.14);
     }
     if(bridge){
       catwalk(structures,f,20.22,-2.36);
-      put(0,19,0,42,2.1,4,graphite);
+      put(0,19,0,f.width+10,2.1,4,graphite);
       put(dominant*13,21,0,9,2.2,4,alloy);
       put(dominant*13,21,-2.14,7.5,1.23,.34,graphite);
       for(let i=-2;i<=2;i++)put(dominant*13+i*1.4,21,-2.41,.77,.54,.28,theme.light,0,true);
       put(dominant*15,25,0,.32,8,.32,graphite);
       put(dominant*15,29,0,.47,.67,.47,warning,0,true);
-      for(const z of [-2,2])put(0,20,z,46,.85,.6,alloy);
-      for(let i=-3;i<=3;i++){
+      for(const z of [-2,2])put(0,20,z,f.width+14,.85,.6,alloy);
+      for(let i=-Math.floor(half/4.7);i<=Math.floor(half/4.7);i++){
         put(i*4.7,17.76,0,3.8,.35,3.8,alloy);
         put(i*4.7,17.53,0,2.9,.18,2.9,0xc5edff,0,true);
       }
@@ -709,6 +848,7 @@ export function addRaceway(scene:T.Scene,track:Track) {
   const nearby=structures.build(scene,steel), lights=launchLights(scene,track);
   return (race:Race)=>{
     nearby(race.player.distance,track.length);
+    guidance.uniforms.clock.value=race.time;
     lights(race);
   };
 }

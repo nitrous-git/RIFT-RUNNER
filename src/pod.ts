@@ -86,8 +86,66 @@ class Wake {
   }
 }
 
+// One buffered mesh per racer. A pressure wave leaves the two skids, then a
+// fan of incandescent fragments peels away as the stabilizers catch the road.
+function landingSpray(hero:boolean){
+  const vertices:number[]=[],random=seededRandom(hero?608:409);
+  const count=hero?40:20;
+  for(const side of [-1,1]){
+    for(let i=0;i<count;i++){
+      const a=i*2*Math.PI/count,b=(i+1)*2*Math.PI/count;
+      vertices.push(side,a,0, side,b,0, side,a,1, side,a,1, side,b,0, side,b,1);
+      const seed=random();
+      vertices.push(side,seed,2, side,seed,3, side,seed,4);
+    }
+  }
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+  const mesh=new T.Mesh(geometry,new T.ShaderMaterial({
+    ...additive,uniforms:{age:{value:0},copper:{value:0},motion:{value:1}},
+    vertexShader:`
+      uniform float age,copper,motion;
+      varying vec4 glow;
+      void main(){
+        float s=position.x,seed=position.y,corner=position.z;
+        vec3 p;
+        if(corner<1.5){
+          float t=min(1.,age*2.5);
+          float radius=.35+(1.-(1.-t)*(1.-t))*3.5+corner*.45;
+          p=vec3(s*2.55+cos(seed)*radius,.04,2.25+sin(seed)*radius*1.3-t*6.);
+          vec3 tint=mix(vec3(.28,1.2,2.1),vec3(2.1,.77,.24),copper);
+          glow=vec4(tint,(1.-corner)*(1.-t)*(.31+.35*motion));
+        }else{
+          float t=clamp((age-.31*seed)*1.65,0.,1.);
+          float spread=fract(seed*57.77);
+          float head=step(3.5,corner);
+          float f=t*(.78+.22*head);
+          p=vec3(s*(2.4+(1.+5.*spread)*f),.09+(1.+seed*3.)*f*(1.-f),
+                 1.5-(9.+10.*seed)*f);
+          p.y+=(corner-2.5)*(1.-head)*.063;
+          glow=vec4(vec3(3.,1.15+.9*spread,.33),motion*min(1.,t*14.)*(1.-t));
+        }
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+      }`,
+    fragmentShader:`
+      varying vec4 glow;
+      void main(){
+        gl_FragColor=glow;
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }));
+  mesh.visible=false;
+  mesh.frustumCulled=false;
+  return mesh;
+}
+
 export class Pod {
   group=new T.Group();
+  private readonly spray:ReturnType<typeof landingSpray>;
+  private readonly axis=new T.Vector3();
+  private readonly attitude=new T.Quaternion();
+  private readonly pose=new T.Euler();
   private jets:T.Mesh[]=[];
   private jetMaterial=new T.ShaderMaterial({...additive,vertexShader,fragmentShader:plasma,uniforms:{clock:{value:0},power:{value:0},copper:{value:0}}});
   private wakes:Wake[]=[];
@@ -104,6 +162,7 @@ export class Pod {
     this.hull=model.clone();
     const copper=model.name==='mantis'?1:0;
     this.jetMaterial.uniforms.copper.value=copper;
+    this.spray.material.uniforms.copper.value=copper;
     for(const wake of this.wakes)wake.setCopper(copper);
     this.light?.color.setHex(copper?0xff7228:0x36baff);
     if(r.id!==0)this.hull.traverse(o=>{
@@ -116,6 +175,8 @@ export class Pod {
   }
   constructor(scene:T.Scene,model:T.Group|undefined,r:Racer){
     const hero=r.id===0;
+    this.spray=landingSpray(hero);
+    this.group.add(this.spray);
     if(model&&!hero)this.fit(model,r);
     if(!hero)this.group.scale.setScalar(.83);
     scene.add(this.group);
@@ -184,10 +245,52 @@ export class Pod {
     this.group.add(this.air);
     if(model)this.fit(model,r);
   }
-  update(r:Racer,t:number,dt:number,height:number,roll:number,motion:boolean){
-    this.shadow.position.y=(-height+.075)/this.group.scale.y;
-    this.shadow.position.x=Math.sin(roll)*this.shadow.position.y;
-    this.shadow.rotation.set(Math.PI/2,0,-roll,'ZXY');
+  update(r:Racer,t:number,dt:number,height:number,roll:number,motion:boolean,alpha=1){
+    // World supplies the interpolated track frame with steering and roll.
+    // Keep the ballistic displacement vertical even over a banked launch.
+    const altitude=T.MathUtils.lerp(r.previousAltitude,r.altitude,alpha);
+    this.group.position.y+=altitude;
+    const flying=r.air>0||Math.abs(altitude)>.001;
+    const impact=flying?0:r.landing;
+    const age=1-impact;
+    const travel=motion?1:.28;
+    let pitch=0,bank=roll;
+    if(flying||impact>0){
+      // Undo roll for the attitude change and for ground-aligned effects.
+      this.group.rotateZ(-roll);
+      if(flying){
+        const f=r.air;
+        const lift=T.MathUtils.smoothstep(f,0,.065)*(1-T.MathUtils.smoothstep(f,.86,1));
+        const grade=this.axis.set(0,0,1).applyQuaternion(this.group.quaternion).y;
+        const nose=travel*(.18-.31*T.MathUtils.smoothstep(f,.04,.96));
+        pitch=(Math.asin(clamp(grade,-1,1))-nose)*lift;
+        bank*=1-.5*lift;
+      }else{
+        // Lower the rigid fuselage into its hover cushion, then let it rebound.
+        const oscillation=Math.sin(age*12)*Math.exp(-age*4.4)*impact*travel;
+        const compression=.47*oscillation;
+        height-=compression;
+        this.group.position.addScaledVector(this.axis.set(0,1,0).applyQuaternion(this.group.quaternion),-compression);
+        bank*=1-.78*impact;
+        pitch=.019*oscillation;
+      }
+      this.group.quaternion.multiply(this.attitude.setFromEuler(this.pose.set(pitch,0,bank)));
+    }
+    this.shadow.visible=!flying;
+    this.spray.visible=impact>.07&&(motion||age<.4);
+    if(!flying){
+      // Invert the visual attitude so contact stays flat through landing.
+      this.attitude.setFromEuler(this.pose.set(pitch,0,bank)).invert();
+      this.shadow.position.set(0,(-height+.075)/this.group.scale.y,1).applyQuaternion(this.attitude);
+      this.shadow.quaternion.copy(this.attitude);
+      this.shadow.rotateX(Math.PI/2);
+      if(this.spray.visible){
+        this.spray.position.copy(this.shadow.position);
+        this.spray.quaternion.copy(this.attitude);
+        this.spray.material.uniforms.age.value=age;
+        this.spray.material.uniforms.motion.value=motion?1:0;
+      }
+    }
     if(this.rotor)this.rotor.uniforms.phase.value+=dt*(1.4+r.speed*.078);
     this.power=T.MathUtils.damp(this.power,r.boosting?.67+.33*clamp(r.boost/25,0,1):0,10,dt);
     this.jetMaterial.uniforms.clock.value=this.link.material.uniforms.clock.value=t;
@@ -200,7 +303,7 @@ export class Pod {
     if(this.field&&this.light&&this.air){
       this.field.visible=r.collisionCooldown>.42;
       this.field.material.uniforms.hit.value=clamp((r.collisionCooldown-.42)*3.4,0,1);
-      this.light.intensity=6+r.speed*.15+this.power*42;
+      this.light.intensity=6+r.speed*.15+this.power*42+impact**4*39*travel;
       this.air.visible=motion&&r.speed>88;
       this.air.position.z=-10-(t*148)%23;
       this.air.material.opacity=clamp((r.speed-88)*.00135+this.power*.19,0,.3);

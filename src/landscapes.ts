@@ -28,6 +28,30 @@ function clearance(track: Track, p: T.Vector3) {
   return Math.sqrt(nearest);
 }
 
+// Account for the chase camera leaning outside a banked 48 m deck and
+// the spacing between probes when checking long structures against a turn.
+const corridor = 32;
+const furnaceFloor = -221;
+
+function overflight(track: Track, d: number, margin: number) {
+  return track.jumps.some(j => d > j.start-j.ramp-margin && d < j.end+110+margin);
+}
+
+// Static footprints of the missing spans, following the bend of the track.
+// Only used while generating the terrain and foundations, never per frame.
+function jumpFootprint(track:Track) {
+  const path:T.Vector3[]=[];
+  for(const {start,end} of track.jumps) {
+    const steps=Math.ceil((end-start)/16);
+    for(let i=0;i<=steps;i++) path.push(track.sample(start+(end-start)*i/steps).position);
+  }
+  return (x:number,z:number)=>{
+    let nearest=Infinity;
+    for(const p of path) nearest=Math.min(nearest,(p.x-x)**2+(p.z-z)**2);
+    return Math.sqrt(nearest);
+  };
+}
+
 class Batch {
   entries: { matrix: T.Matrix4; color: T.Color }[] = [];
   add(p: T.Vector3, x: number, y: number, z: number, color: number, q = identity) {
@@ -43,6 +67,33 @@ class Batch {
     m.computeBoundingSphere();
     parent.add(m);
     return m;
+  }
+}
+
+// Trussed abutments give each broken span a visible depth cue. The steel
+// bearing follows the slope of the ramp, the columns below it stay plumb.
+function abutments(track:Track, steel:Batch, lights:Batch) {
+  const foundry=track.id==='industrial';
+  const dark=foundry?0x25303c:0x493c37, paint=foundry?0xe96727:0xb95330;
+  const floor=foundry?furnaceFloor:-184;
+  for(const jump of track.jumps) for(const face of [-1,1]) {
+    const d=face===1?jump.start-9:jump.end+9;
+    const f=track.sample(d);
+    const {p,yaw,right,ahead}=site(track,d,0);
+    const top=p.y-7;
+    const at=(x:number,y:number,z=0)=>p.clone().setY(y).addScaledVector(right,x).addScaledVector(ahead,z*face);
+    steel.add(p.clone().addScaledVector(f.up,-5.5),f.width-1,5,14,paint,f.rotation);
+    const spacing=f.width*.31;
+    for(const side of [-1,1]) {
+      const x=side*spacing;
+      steel.add(at(x,(top+floor)/2),10,top-floor,8,dark,yaw);
+      steel.add(at(x,(top+floor)/2,4),5,top-floor,1.5,paint,yaw);
+      for(let y=top-6;y>floor;y-=41) {
+        steel.add(at(x,y),12,5,11,0x8e887a,yaw);
+        steel.beam(at(x,y),at(-x,y-41),2.5,0x5d6266);
+        lights.add(at(x,y,5.6),9,.82,.6,0xff802a,yaw);
+      }
+    }
   }
 }
 
@@ -191,15 +242,19 @@ class Strata {
   }
 }
 
-function dunes(scene: T.Scene) {
+function dunes(scene: T.Scene, gap: ReturnType<typeof jumpFootprint>) {
   const grid = new Strata();
-  const n = 88;
+  // Concentrate the grid under the playable canyon, then stretch the dunes
+  // beyond the circuit to the horizon.
+  const n = 152;
+  const axis=(i:number)=>i*24+Math.sign(i)*Math.max(0,Math.abs(i)-58)**2*5;
   for (let j=0;j<=n;j++) for (let i=0;i<=n;i++) {
-    const x = (i-n/2)*76, z = (j-n/2)*76;
+    const x = axis(i-n/2)-400, z = axis(j-n/2)-160;
     const crest = Math.sin(x*.011 + .8*Math.sin(z*.006) + z*.004);
     const ripple = Math.sin(x*.039 + .7*Math.sin(z*.018));
-    const y = -11 + 15*crest + 4*ripple + 3*Math.cos(z*.023);
-    const color = new T.Color(0xf4b976).multiplyScalar(.84+crest*.2);
+    const ravine=1-T.MathUtils.smoothstep(gap(x,z)+5*ripple,42,108);
+    const y = -11 + 15*crest + 4*ripple + 3*Math.cos(z*.023)-ravine*133;
+    const color = new T.Color(0xf4b976).multiplyScalar((.84+crest*.2)*(1-.87*ravine));
     grid.vertex(new V(x,y,z), x/159,z/170,color);
     if (i<n && j<n) grid.quad(i+j*(n+1),n+1);
   }
@@ -235,8 +290,18 @@ function dunes(scene: T.Scene) {
       diffuseColor.rgb*=mix(sand,grain,.32)*(.62+.58*wide);
     `);
   };
-  grid.mesh(scene,sand);
-  return sand;
+  const terrain=grid.mesh(scene,sand);
+  // Talus is restricted to the inner, evenly spaced part of the grid. Match
+  // its exact triangle so rocks stay seated even along the new chasm rims.
+  const pos=terrain.geometry.getAttribute('position');
+  const ground=(p:T.Vector3)=>{
+    const x=(p.x+400)/24+n/2, z=(p.z+160)/24+n/2;
+    const u=x-Math.floor(x), v=z-Math.floor(z);
+    const i=Math.floor(x)+Math.floor(z)*(n+1);
+    const a=pos.getY(i), b=pos.getY(i+1), c=pos.getY(i+n+1), d=pos.getY(i+n+2);
+    return u+v<=1?a*(1-u-v)+b*u+c*v:d*(u+v-1)+b*(1-v)+c*(1-u);
+  };
+  return {sand,ground};
 }
 
 // Rounded mass, asymmetric cleaved faces, undercut foot. The same profile is
@@ -315,7 +380,9 @@ function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) 
   const pebbles=seededRandom(4472);
   const chunks:{rocks:T.InstancedMesh;far:T.InstancedMesh;grit:T.InstancedMesh}[]=[];
   const sandBlows:T.Vector3[]=[];
-  const widths=[11,18,23,29,37,49,66,91,129];
+  // Offsets from the shoulder. The inner skirts meet below the deck while
+  // loose rock and the higher dune crests remain outside the banked rail.
+  const widths=[-5,3,7,13,23,35,50,75,110];
   const strength=[0,0,.18,.43,.79,1.2,1.16,.65,0];
   const floor=[-12,-4,-1,0,2,2,1,-4,-30];
   const tint=[.44,.57,.89,.95,.9,.83,.74,.8,.61];
@@ -328,23 +395,29 @@ function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) 
       const f=track.sample(d);
       const horiz=new V(f.right.x,0,f.right.z).normalize();
       const drop=T.MathUtils.smoothstep(u,.29,.414)*(1-T.MathUtils.smoothstep(u,.59,.681));
+      let cut=0;
+      for(const jump of track.jumps) {
+        const beyond=Math.max(jump.start-d,d-jump.end);
+        cut=Math.max(cut,1-T.MathUtils.smoothstep(beyond,1,35));
+      }
       const wave=(freq:number,phase:number)=>Math.sin(tau*u*freq+side*phase);
-      const under=f.position.y+f.right.y*side*16;
+      const half=f.width*.5;
+      const under=f.position.y+f.right.y*side*half;
       const crest=5+wave(24,1.9)*3.6+wave(57,.65)*2+wave(9,1.7)*6;
       const start=banks.pos.length/3;
       for(let k=0;k<widths.length;k++) {
         const j=side===1?k:widths.length-1-k;
-        const offset=widths[j];
+        const offset=half+widths[j];
         const p=f.position.clone().addScaledVector(horiz,offset*side);
         const ripple=Math.cos(p.x*.105+p.z*.084)+.55*Math.sin(p.x*.23-p.z*.14);
         const relief=strength[j]*(crest+1.62*ripple+1.22*wave(110,1));
         const y=under+floor[j]+relief;
         const retreat=T.MathUtils.smoothstep(j,5,8);
-        p.y=T.MathUtils.lerp(y,-38,Math.max(retreat,drop));
-        const color=new T.Color(0xf5bd89).multiplyScalar(tint[j]*(1.15+.085*ripple));
+        p.y=T.MathUtils.lerp(T.MathUtils.lerp(y,-38,Math.max(retreat,drop)),-184,cut);
+        const color=new T.Color(0xf5bd89).multiplyScalar(tint[j]*(1.15+.085*ripple)*(1-.85*cut));
         banks.vertex(p,p.x/21,p.z/21,color);
         if(k<widths.length-1 && i<rows) banks.quad(start+k,widths.length);
-        if(j<3 || j>6 || drop>.45 || i===rows) continue;
+        if(j<3 || j>6 || drop>.45 || cut>0 || i===rows) continue;
         if(j===3 && rng()<.066) sandBlows.push(p.clone().addScaledVector(up,3));
         if(rng()<.73) continue;
         // Scatter broken shelves at the crest and chips near the road.
@@ -384,7 +457,8 @@ function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) 
 function desert(scene: T.Scene, track: Track): Animate {
   const random = seededRandom(42);
   const map = sandstone();
-  const sand=dunes(scene);
+  const gap=jumpFootprint(track);
+  const {sand,ground}=dunes(scene,gap);
   const updateValley=valley(scene,track,sand,map);
   const rock = geology(map);
   const cells = new Map<string, Strata>();
@@ -394,6 +468,7 @@ function desert(scene: T.Scene, track: Track): Animate {
     [.9,.52,.88],[.935,.55,.65],[.95,.59,.88],[.99,.58,1.12],[1,.54,1.38],[1.01,0,1.32]];
   const distant = ledges.filter((_,i) => [0,2,5,8,10,12,14,15].includes(i));
   function mesa(p: T.Vector3, radius: number, top: number, base = -38, sides = 16, layers = ledges) {
+    if(gap(p.x,p.z)<radius+112) base=-182;
     const close=layers!==distant;
     const block=close?353:720;
     const key=block+':'+Math.floor(p.x/block)+':'+Math.floor(p.z/block);
@@ -459,19 +534,19 @@ function desert(scene: T.Scene, track: Track): Animate {
     for (const side of [-1,1]) {
       if (slot || (u<.34 && random()<.34) || (u>.58 && random()<.26)) {
         const radius = slot ? 33+random()*53 : 56+random()*111;
-        const {p} = site(track,d,side*(radius+26+random()*(slot?8:85)));
-        const size = Math.min(radius,clearance(track,p)-26);
+        const {p} = site(track,d,side*(radius+corridor+random()*(slot?8:85)));
+        const size = Math.min(radius,(clearance(track,p)-corridor)/1.03);
         if (size>22) {
           mesa(p,size, p.y+37+random()*(slot?117:163));
           const chimney = p.clone().lerp(track.sample(d).position,.37);
-          const r = Math.min(size*.48,clearance(track,chimney)-24);
+          const r = Math.min(size*.48,(clearance(track,chimney)-corridor)/1.03);
           if (r>13) mesa(chimney,r,p.y+15+random()*88,-28,11);
         }
       }
       for (let j=0;j<5;j++) {
         const size = 3+random()**2*16;
-        const {p} = site(track,d+random()*45,side*(31+size+random()*52));
-        p.y = -5;
+        const {p} = site(track,d+random()*45,side*(corridor+size*1.9+random()*52));
+        p.y = ground(p)-size*.18;
         boulders[Math.floor(u*8)].add(p,size,size*(1+random()),size*.9,random()<.5?0xad5430:0xdd8760,
           new T.Quaternion().setFromEuler(new T.Euler(random(),random(),random())));
       }
@@ -490,11 +565,12 @@ function desert(scene: T.Scene, track: Track): Animate {
   // intrados with a broken run of capstones and a fluted, undercut underside.
   for(const u of [.047,.288,.715,.891]) {
     const d = track.length*u;
+    if(overflight(track,d,96)) continue;
     const {p,right,ahead} = site(track,d,0);
     for(const s of [-1,1]) {
-      const edge = site(track,d,s*95).p;
+      const edge = site(track,d,s*106).p;
       mesa(edge,67,p.y+105+random()*34);
-      mesa(site(track,d,s*71).p,51,p.y+101,-23,16,ledges);
+      mesa(site(track,d,s*86).p,51,p.y+101,-23,16,ledges);
     }
     const span=new Strata();
     const segments=34, rings=47;
@@ -534,6 +610,7 @@ function desert(scene: T.Scene, track: Track): Animate {
 
   // Sunspire: a molten-salt receiver and its stepped fan of gold-blue heliostats.
   const metal = new Batch(), mirrors = new Batch(), light = new Batch();
+  abutments(track,metal,light);
   const core = new V(-729,0,-323);
   const center = (y: number) => core.clone().setY(y);
   const shell = new Batch();
@@ -562,9 +639,9 @@ function desert(scene: T.Scene, track: Track): Animate {
   }
   for(const u of [.015,.125,.203,.357,.411,.591,.668,.829,.966]) {
     for(const side of [-1,1]) for(let j=0;j<3;j++) {
-      const {p,yaw} = site(track,u*track.length+j*14,32*side);
+      const {p,yaw} = site(track,u*track.length+j*14,39*side);
       const h = p.y+36-j*4;
-      metal.beam(p.clone().setY(-26),p.clone().setY(h),1.1,0x703e31);
+      metal.beam(p.clone().setY(ground(p)-4),p.clone().setY(h),1.1,0x703e31);
       metal.add(p.clone().setY(h-11),1.3,22,5.5,j===1?0xffe3b0:0xd34318,yaw);
       light.add(p.clone().setY(h),1.6,.6,5.8,0xffbe54,yaw);
       metal.add(p.clone().setY(h-17),1.5,1.5,5.6,0x612f28,yaw);
@@ -665,8 +742,10 @@ function sheetSteel() {
 
 function industrial(scene: T.Scene, track: Track): Animate {
   const random=seededRandom(1018);
+  const abyss=jumpFootprint(track);
   const skin=foundrySkin(), painted=sheetSteel(), lit=lamps();
   const deck=new Batch(), wall=new Batch(), frames=new Batch(), trim=new Batch();
+  abutments(track,frames,trim);
   const chimney=new Batch(), collars=new Batch(), pipes=new Batch(), beacons=new Batch();
   const dark=0x283442, grey=0x6d8292, bone=0xd1d3c8, rust=0xc8522b, gold=0xff8b39;
   const palette=[grey,bone,0x99a7af,0x566775,0xbdaf9a,0xaf7461];
@@ -675,13 +754,15 @@ function industrial(scene: T.Scene, track: Track): Animate {
   const details=seededRandom(771);
 
   // A production floor, a middle tier of windowed blocks, then distant arcologies.
-  deck.add(new V(0,-66,0),6200,31,6200,0x162633);
+  deck.add(new V(0,furnaceFloor-14,0),6200,31,6200,0x162633);
   for(let x=-2400;x<=2400;x+=142) for(let z=-2150;z<=2150;z+=142) {
     const p=new V(x+random()*46,0,z+random()*46);
     const gap=clearance(track,p);
     if (gap>1450) continue;
-    const y=gap<111?7:random()**2*87;
-    deck.add(p.clone().setY(y-52),130,99,130,dark);
+    const y=gap<128?7:random()**2*87;
+    const depth=abyss(p.x,p.z);
+    // Leave the space under the missing spans open to the furnace floor.
+    if(depth>128) deck.add(p.clone().setY((y+furnaceFloor-2.5)/2),130,y-2.5-furnaceFloor,130,dark);
     if (gap<139 || random()<.3) continue;
     const h=55+random()**2*(gap<322?228:478);
     const w=45+random()*61;
@@ -701,7 +782,7 @@ function industrial(scene: T.Scene, track: Track): Animate {
   // Tanks and flues share a footprint. Sleeve and warning strips wrap the stack.
   function stack(p:T.Vector3, h:number, r:number, smoke:boolean) {
     const point=(y:number)=>p.clone().setY(y);
-    chimney.add(point(h*.5-24),r,h+48,r,smoke?bone:grey);
+    chimney.add(point((h+furnaceFloor)/2),r,h-furnaceFloor,r,smoke?bone:grey);
     collars.add(point(h-14),r*1.04,17,r*1.04,rust);
     collars.add(point(h),r*1.13,6,r*1.13,dark);
     collars.add(point(h*.53),r*1.15,4,r*1.15,dark);
@@ -716,14 +797,14 @@ function industrial(scene: T.Scene, track: Track): Animate {
       const {p,yaw,ahead,right}=site(track,d,side*(70+random()*51));
       const height=p.y+random()*112;
       const width=35+random()*38;
-      if(clearance(track,p)<width*.8+27) continue;
+      if(clearance(track,p)<width*.8+corridor) continue;
       const place=(y:number,x=0,z=0)=>p.clone().setY(y).addScaledVector(right,side*x).addScaledVector(ahead,z);
       if(random()<.37) {
         stack(p,height+74,9+random()*10,true);
         stack(place(0,22,29),height+35,11,false);
         stack(place(0,22,-29),height+35,11,false);
       } else {
-        wall.add(place(height*.5-26),width,height+52,width,palette[Math.floor(random()*palette.length)],yaw);
+        wall.add(place((height+furnaceFloor)/2),width,height-furnaceFloor,width,palette[Math.floor(random()*palette.length)],yaw);
         frames.add(place(height),width+4,5,width+4,dark,yaw);
         frames.add(place(height+6),width*.71,10,width*.82,grey,yaw);
         trim.add(place(height-4),width+1,1.1,width+1,gold,yaw);
@@ -761,11 +842,12 @@ function industrial(scene: T.Scene, track: Track): Animate {
 
   // Slung crane bridges. All service crossings clear the official race gantries.
   for(const u of [.018,.064,.133,.148,.233,.29,.374,.621,.73,.746,.849,.917,.986]) {
+    if(overflight(track,track.length*u,72)) continue;
     const {p,yaw,right,ahead}=site(track,track.length*u,0);
     const h=p.y+54+random()*36;
     const at=(x:number,y:number,z=0)=>p.clone().setY(y).addScaledVector(right,x).addScaledVector(ahead,z);
     for(const side of [-1,1]) {
-      frames.add(at(64*side,h*.5-20),13,h+82,19,grey,yaw);
+      frames.add(at(64*side,(h+21+furnaceFloor)/2),13,h+21-furnaceFloor,19,grey,yaw);
       for(const z of [-9,9]) {
         frames.add(at(57*side,h*.5-20,z),2.4,h+75,2.6,dark,yaw);
         frames.add(at(64*side,h*.5-20,z*1.1),2,h+72,1.7,rust,yaw);
@@ -795,10 +877,10 @@ function industrial(scene: T.Scene, track: Track): Animate {
   ]) {
     const local=new Batch(), joints=new Batch();
     for(let d=track.length*start;d<track.length*finish;d+=24) {
-      const {p,yaw}=site(track,d,side*38), end=site(track,d+24,side*38).p;
+      const {p,yaw}=site(track,d,side*44), end=site(track,d+24,side*44).p;
       const dir=end.clone().sub(p);
       const q=new T.Quaternion().setFromUnitVectors(up,dir.clone().normalize());
-      frames.add(p.clone().setY(p.y/2-19),4,p.y+80,6,dark,yaw);
+      frames.add(p.clone().setY((p.y+21+furnaceFloor)/2),4,p.y+21-furnaceFloor,6,dark,yaw);
       for(let j=0;j<3;j++) {
         const height=1+j*7;
         local.add(p.clone().lerp(end,.5).addScaledVector(up,height),2.6,dir.length()+1.4,2.6,j===1?rust:grey,q);
@@ -843,15 +925,15 @@ function turbines(scene:T.Scene,track:Track,steel:T.Material):Animate {
     [.424,1,117],[.473,-1,138],[.518,1,126],[.584,-1,98],[.781,1,54],[.948,-1,62]
   ];
   for(const [u,side,r] of placements) {
-    const {p,ahead,right}=site(track,u*track.length,side*(r+49));
-    if(clearance(track,p)<r+28) continue;
+    const {p,ahead,right}=site(track,u*track.length,side*(r*1.14+46));
+    if(clearance(track,p)<r*1.14+corridor) continue;
     p.y+=r*.56;
     const norm=right.multiplyScalar(-side*.86).addScaledVector(ahead,-.72).normalize();
     const drive=new T.Quaternion().setFromUnitVectors(axis,norm);
     const q=new T.Quaternion().setFromUnitVectors(up,norm);
     const point=(z:number)=>p.clone().addScaledVector(norm,r*z);
     const mast=point(-.33);
-    tanks.add(mast.clone().setY(p.y*.5-23),r*.36,p.y+46,r*.36,0x4c6571);
+    tanks.add(mast.clone().setY((p.y+furnaceFloor)/2),r*.36,p.y-furnaceFloor,r*.36,0x4c6571);
     tanks.add(point(-.26),r,.3*r,r,0x192433,q);
     tanks.add(point(-.17),r*1.04,.12*r,r*1.04,0xad4d2b,q);
     tanks.add(point(-.088),r*.95,.052*r,r*.95,0x0c1623,q);

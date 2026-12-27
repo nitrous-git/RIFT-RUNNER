@@ -67,3 +67,9 @@
 @media(max-height:730px){.menu h1{font-size:min(6.2vw,9vh);margin-bottom:3vh}.menu{padding-block:3.5vh}.menu-content{padding:6px 0}.circuits button{height:clamp(38px,7vh,52px)}}
 @media(max-height:525px) and (orientation:landscape){.garage button{height:30px;font-size:10px}.menu h1{margin-bottom:9px}.circuits button{height:35px}.menu-actions{margin:7px 0}}
 @media(max-width:700px),(max-aspect-ratio:1/1){.menu h1{font-size:clamp(28px,8vw,44px);margin-bottom:14px}.circuits button{height:clamp(42px,6.2vh,62px)}.garage button{height:38px}.boost-head{letter-spacing:1px}}
+.turn-guide.jump{background:#071a20e6;border-bottom:2px solid #6ffff1;color:#bafff9;text-shadow:0 0 12px #36f9ff70}
+.landing-meter{display:none}
+.airborne .landing-meter{display:block;position:relative;margin:9px auto 1px;height:5px;width:140px;background:linear-gradient(90deg,#f88c54 3%,#67818d 3% 37%,#70fce7 37% 63%,#67818d 63% 97%,#f88c54 97%);border-radius:1px}
+.landing-meter i{position:absolute;width:4px;height:13px;top:-4px;margin-left:-2px;background:white;box-shadow:0 0 3px 1px #00151d}
+.landing-meter.off-line i{background:#ff8838;box-shadow:0 0 8px #ff732b}
+.airborne + .notice{display:none}

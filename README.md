@@ -9,6 +9,16 @@ Pick the **Mantis 09** or the **Kestrel 07** and race five rivals over two laps.
 - **Drift to refill on the move.** Hold Space and steer through a bend, even while boosting. Clean overtakes restore 25% surge. Lifting off boost restores 34% per second.
 - **518 km/h on throttle alone.** Brake to tighten your line or avoid shutters.
 
+## Jumping the gaps
+
+The main track is 48 m wide, with 36 m of deck on the exposed bridge. Each lap has three different launch ramps. Teal chevrons signal takeoff. The gaps grow from about 184 m to 316 m. The strip supplies enough lift to cross at cruising speed. Boost before the lip to fly higher and farther, reaching about 420 m on the longest jump.
+
+Steer in flight with A and D. The white marker estimates where you will land if you release the steering controls. Keep it in the teal center zone for **+35 surge**. Miss the platform and you get another run at the ramp. The six pilots all use the same launch and landing rules.
+
+![Mantis 09 over the canyon on Sunder Mesa](docs/screenshots/canyon-flight.jpg)
+
+![Crossing the turbine bay on Iron Tide](docs/screenshots/turbine-flight.jpg)
+
 ![Mantis 09 in the garage](docs/screenshots/mantis.jpg)
 
 ![Mantis 09 at full surge on The Spindle](docs/screenshots/spindle.jpg)
@@ -31,7 +41,7 @@ Choose either vehicle below the course list. [Launch with the Kestrel](https://n
 | --- | --- |
 | W / Up | Accelerate |
 | S / Down | Brake |
-| A / D or Left / Right | Steer |
+| A / D or Left / Right | Steer on track and in flight |
 | Space + steer | Drift and charge surge |
 | Shift + throttle | Unlimited boost |
 | R | Recover at the last checkpoint with a charge penalty |
