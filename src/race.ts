@@ -1,0 +1,132 @@
+import { Track, clamp, wrap } from './track';
+export type Phase = 'menu'|'countdown'|'racing'|'paused'|'finished';
+export interface Controls { throttle:number; brake:number; steer:number; drift:boolean; boost:boolean }
+export const IDLE: Controls={throttle:0,brake:0,steer:0,drift:false,boost:false};
+export interface Progress { distance:number; nextCheckpoint:number; finishedAt:number|null; lapTimes:number[]; lapStart:number }
+export interface Racer extends Progress { id:number; name:string; color:number; lane:number; previousDistance:number; previousLane:number; lateralVelocity:number; speed:number; boost:number; boosting:boolean; drifting:boolean; slip:number; recovery:number; collisionCooldown:number; passedAt:number; targetLane:number; skill:number; aggression:number; maxSpeed:number; impacts:number }
+export interface RaceEvent { kind:'collision'|'recover'|'lap'|'finish'|'pass'|'gate'; racer:number }
+export const CHECKPOINTS=24, LAPS=2;
+export function advanceProgress(p:Progress, next:number, length:number, time:number):boolean {
+  if (p.finishedAt!==null || next<p.distance || next-p.distance>length/CHECKPOINTS*.8) return false;
+  const boundary=p.nextCheckpoint*length/CHECKPOINTS;
+  if(next>=boundary) {
+    // Only the next ordered boundary may be crossed in a simulation tick.
+    if(next>=boundary+length/CHECKPOINTS) return false;
+    p.nextCheckpoint++;
+    if((p.nextCheckpoint-1)%CHECKPOINTS===0) {
+      p.lapTimes.push(time-p.lapStart); p.lapStart=time;
+      if(p.lapTimes.length===LAPS) p.finishedAt=time;
+    }
+  }
+  p.distance=next; return true;
+}
+export function ranking(racers: Racer[]): Racer[] {
+  return [...racers].sort((a,b)=> {
+    if(a.finishedAt!==null && b.finishedAt!==null) return a.finishedAt-b.finishedAt || a.id-b.id;
+    if(a.finishedAt!==null) return -1; if(b.finishedAt!==null) return 1;
+    return b.distance-a.distance || a.id-b.id;
+  });
+}
+export function gateLane(time:number, index:number) { return Math.sin(time*.46+index*2.3)*8; }
+export const GATES=[.238,.805];
+export class Race {
+  phase:Phase='menu'; resumePhase:Phase='racing'; time=0; countdown=3.7; racers:Racer[]=[]; events:RaceEvent[]=[]; countdownMark=4;
+  constructor(readonly track:Track) { this.reset('menu'); }
+  get player() { return this.racers[0]; }
+  reset(phase:Phase='countdown') {
+    this.phase=phase; this.time=0; this.countdown=3.7; this.countdownMark=4; this.events=[];
+    const names=['YOU / VANTA-7','NYX','KESTREL','SABLE','ION','HEX'];
+    const colors=[0xc7edee,0xff6b36,0x63f5c2,0xe8b9ff,0xffcb65,0x719aff];
+    this.racers=names.map((name,id)=>({id,name,color:colors[id],distance:-36-Math.floor(id/2)*13,previousDistance:-36-Math.floor(id/2)*13,lane:id%2 ? 5 : -5,previousLane:id%2 ? 5 : -5,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0,lateralVelocity:0,speed:0,boost:65,boosting:false,drifting:false,slip:0,recovery:0,collisionCooldown:0,passedAt:-20,targetLane:id%2?5:-5,skill:.82+id*.025,aggression:.4+id*.1,maxSpeed:id===0?112:96+id*2,impacts:0}));
+  }
+  pause() { if(this.phase==='racing'||this.phase==='countdown') {this.resumePhase=this.phase;this.phase='paused';} }
+  resume() { if(this.phase==='paused') this.phase=this.resumePhase; }
+  recover(r:Racer) {
+    if(r.recovery>0 || r.finishedAt!==null) return;
+    r.distance=Math.min(r.distance,Math.max(-36,(r.nextCheckpoint-1)*this.track.length/CHECKPOINTS-1));
+    r.lane=0;r.speed=20;r.lateralVelocity=0;r.slip=0;r.boosting=false;r.recovery=1.3;r.boost=Math.max(0,r.boost-12);
+    r.previousDistance=r.distance;r.previousLane=0;
+    this.events.push({kind:'recover',racer:r.id});
+  }
+  ai(r:Racer):Controls {
+    const f=this.track.sample(r.distance), future=this.track.sample(r.distance+r.speed*1.3);
+    const radius=Math.max(Math.abs(f.curvature),Math.abs(future.curvature));
+    let target=r.maxSpeed-clamp(radius*(5000-r.skill*700),0,29-r.skill*2);
+    let lane=Math.sin(r.distance/(280+r.skill*50)+r.id*2)*(6-r.skill) + (r.id%2?1.4:-1.4);
+    for(const other of this.racers) {
+      if(other===r) continue;
+      const gap=other.distance-r.distance;
+      if(gap>0 && gap<65-r.aggression*15 && Math.abs(other.lane-lane)<4.8) {
+        lane=other.lane+(r.id%2? -6:6);
+        if(gap<14-r.aggression*4) target=Math.min(target,other.speed+2+r.aggression*3);
+      }
+    }
+    GATES.forEach((u,i)=>{const gap=wrap(u*this.track.length-r.distance,this.track.length); if(gap<120) lane=gateLane(this.time+gap/Math.max(35,r.speed),i)>0?-8:8;});
+    r.targetLane=clamp(lane,-f.width/2+4,f.width/2-4);
+    // Compensate centrifugal drift, then steer toward the chosen passing lane.
+    const centrifugal=-f.curvature*r.speed*r.speed*.31;
+    const steer=clamp((r.targetLane-r.lane)*.23-r.lateralVelocity*.22-centrifugal/34,-1,1);
+    return {throttle:1,brake:r.speed>target+3?.55:0,steer,drift:radius>.0025 && r.speed>65,boost:r.boost>32 && radius<.0018 && r.speed>65};
+  }
+  step(dt:number, controls:Controls) {
+    this.events=[];
+    if(this.phase==='countdown'){this.countdown-=dt;if(this.countdown<=0)this.phase='racing';return;}
+    if(this.phase!=='racing')return;
+    this.time+=dt;
+    const oldRank=ranking(this.racers).findIndex(r=>r.id===0);
+    for(const r of this.racers) {
+      r.previousDistance=r.distance;r.previousLane=r.lane;
+      if(r.finishedAt!==null)continue;
+      r.collisionCooldown=Math.max(0,r.collisionCooldown-dt);
+      if(r.recovery>0){r.recovery-=dt;continue;}
+      const c=r.id===0?controls:this.ai(r), f=this.track.sample(r.distance);
+      r.drifting=c.drift && r.speed>32 && (Math.abs(c.steer)>.12 || Math.abs(f.curvature)>.001);
+      r.boosting=c.boost && r.boost>1 && c.throttle>0 && c.brake===0;
+      r.boost=clamp(r.boost + (r.boosting?-24:r.drifting?12:1.2)*dt,0,100);
+      const cap=r.boosting?r.maxSpeed*1.38:r.maxSpeed;
+      const acceleration=c.throttle*(r.boosting?54:35)-c.brake*78-5.2-r.speed*.035;
+      // Ease out of a boost instead of snapping immediately to cruising speed.
+      if(r.speed>cap)r.speed=Math.max(cap,r.speed-(45+c.brake*78)*dt);
+      else r.speed=clamp(r.speed+acceleration*dt,0,cap);
+      const centrifugal=-f.curvature*r.speed*r.speed*(r.drifting?.44:.31);
+      r.lateralVelocity+=(c.steer*(r.drifting?39:34)*(Math.min(r.speed/25,1)) + centrifugal -r.lateralVelocity*(r.drifting?1.4:3.4))*dt;
+      r.lane+=r.lateralVelocity*dt;
+      r.slip+=(clamp(c.steer*(r.drifting?.37:.16)-r.lateralVelocity*.012,-.55,.55)-r.slip)*Math.min(1,dt*7);
+      const edge=f.width/2-1.9;
+      if(Math.abs(r.lane)>edge) {
+        if(f.u>.47 && f.u<.56 && Math.abs(r.lane)>edge+1) {this.recover(r);continue;}
+        r.lane=clamp(r.lane,-edge,edge);r.lateralVelocity*=-.25;
+        if(r.collisionCooldown===0){r.speed*=.72;r.impacts++;r.collisionCooldown=.7;this.events.push({kind:'collision',racer:r.id});}
+      }
+      const next=r.distance+r.speed*dt;
+      GATES.forEach((u,i)=>{
+        const obstacle=u*this.track.length+Math.floor(r.distance/this.track.length)*this.track.length;
+        if(r.distance<obstacle && next>=obstacle && Math.abs(r.lane-gateLane(this.time,i))<5.2) {
+          r.speed*=.38;r.impacts++;r.collisionCooldown=.8;this.events.push({kind:'gate',racer:r.id});
+        }
+      });
+      const oldLaps=r.lapTimes.length;
+      const fraction=r.speed>0?clamp(((r.nextCheckpoint*this.track.length/CHECKPOINTS)-r.distance)/(r.speed*dt),0,1):1;
+      advanceProgress(r,next,this.track.length,this.time-dt+dt*fraction);
+      if(r.lapTimes.length>oldLaps)this.events.push({kind:r.finishedAt!==null?'finish':'lap',racer:r.id});
+    }
+    for(let i=0;i<6;i++)for(let j=i+1;j<6;j++) {
+      const a=this.racers[i],b=this.racers[j];
+      const separation=Math.abs(a.distance-b.distance), gap=Math.min(separation%this.track.length,this.track.length-separation%this.track.length);
+      if(a.recovery>0||b.recovery>0||a.finishedAt!==null||b.finishedAt!==null)continue;
+      if(gap<6.5 && Math.abs(a.lane-b.lane)<4.5) {
+        const side=a.lane>=b.lane?1:-1;a.lane+=side*dt*7;b.lane-=side*dt*7;
+        if(a.collisionCooldown===0 && b.collisionCooldown===0) {
+          const speed=(a.speed+b.speed)*.46;a.speed=speed;b.speed=speed;a.collisionCooldown=b.collisionCooldown=.65;
+          a.impacts++;b.impacts++;this.events.push({kind:'collision',racer:a.id},{kind:'collision',racer:b.id});
+        }
+      }
+    }
+    const newRank=ranking(this.racers).findIndex(r=>r.id===0);
+    if(newRank<oldRank && this.time-this.player.passedAt>4 && this.time>5 && this.player.collisionCooldown===0) {
+      this.player.boost=clamp(this.player.boost+9,0,100);this.player.passedAt=this.time;this.events.push({kind:'pass',racer:0});
+    }
+    if(this.player.finishedAt!==null)this.phase='finished';
+  }
+}
+export function formatTime(time:number) { const min=Math.floor(time/60);return `${String(min).padStart(2,'0')}:${(time%60).toFixed(2).padStart(5,'0')}`; }
