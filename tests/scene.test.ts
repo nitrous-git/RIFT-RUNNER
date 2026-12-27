@@ -4,7 +4,10 @@ import { Track } from '../src/track';
 import { Race } from '../src/race';
 import { World } from '../src/world';
 // Canvas drawings are stubbed only for CPU scene-graph validation, not visual verification.
-const context={fillRect(){},strokeRect(){},fillText(){},createRadialGradient(){return {addColorStop(){}};}};
+const context={
+  canvas:{},save(){},restore(){},translate(){},scale(){},
+  fillRect(){},strokeRect(){},fillText(){}
+};
 vi.stubGlobal('document',{createElement:()=>({width:0,height:0,getContext:()=>context})});
 afterAll(()=>vi.unstubAllGlobals());
 describe('scene lifecycle and transforms',()=>{

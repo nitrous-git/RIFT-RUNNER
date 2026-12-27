@@ -29,15 +29,23 @@ export function ranking(racers: Racer[]): Racer[] {
 }
 export function gateLane(time:number, index:number) { return Math.sin(time*.46+index*2.3)*8; }
 export const GATES=[.238,.805];
+// m/s. High launch thrust falls off at speed. Boost gets a separate, short overdrive band.
+export const CRUISE_SPEED=144, OVERDRIVE=1.5;
+function lateralLoad(speed:number,curvature:number,drifting:boolean){
+  // Magnetic grip increases as the fans spool up. Limit side force to preserve
+  // steering authority above 600 km/h, while boost still pushes wide in bends.
+  const gripSpeed=Math.min(151,speed*.82);
+  return clamp(-curvature*gripSpeed*gripSpeed*(drifting?.42:.30),-43,43);
+}
 export class Race {
   phase:Phase='menu'; resumePhase:Phase='racing'; time=0; countdown=3.7; racers:Racer[]=[]; events:RaceEvent[]=[]; countdownMark=4;
   constructor(readonly track:Track) { this.reset('menu'); }
   get player() { return this.racers[0]; }
   reset(phase:Phase='countdown') {
     this.phase=phase; this.time=0; this.countdown=3.7; this.countdownMark=4; this.events=[];
-    const names=['YOU / VANTA-7','NYX','KESTREL','SABLE','ION','HEX'];
+    const names=['YOU / KESTREL 07','NYX','VANTA','SABLE','ION','HEX'];
     const colors=[0xc7edee,0xff6b36,0x63f5c2,0xe8b9ff,0xffcb65,0x719aff];
-    this.racers=names.map((name,id)=>({id,name,color:colors[id],distance:-36-Math.floor(id/2)*13,previousDistance:-36-Math.floor(id/2)*13,lane:id%2 ? 5 : -5,previousLane:id%2 ? 5 : -5,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0,lateralVelocity:0,speed:0,boost:65,boosting:false,drifting:false,slip:0,recovery:0,collisionCooldown:0,passedAt:-20,targetLane:id%2?5:-5,skill:.82+id*.025,aggression:.4+id*.1,maxSpeed:id===0?112:96+id*2,impacts:0}));
+    this.racers=names.map((name,id)=>({id,name,color:colors[id],distance:-36-Math.floor(id/2)*13,previousDistance:-36-Math.floor(id/2)*13,lane:id%2 ? 5 : -5,previousLane:id%2 ? 5 : -5,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0,lateralVelocity:0,speed:0,boost:65,boosting:false,drifting:false,slip:0,recovery:0,collisionCooldown:0,passedAt:-20,targetLane:id%2?5:-5,skill:.82+id*.025,aggression:.4+id*.1,maxSpeed:id===0?CRUISE_SPEED:127+id*2.8,impacts:0}));
   }
   pause() { if(this.phase==='racing'||this.phase==='countdown') {this.resumePhase=this.phase;this.phase='paused';} }
   resume() { if(this.phase==='paused') this.phase=this.resumePhase; }
@@ -61,12 +69,12 @@ export class Race {
         if(gap<14-r.aggression*4) target=Math.min(target,other.speed+2+r.aggression*3);
       }
     }
-    GATES.forEach((u,i)=>{const gap=wrap(u*this.track.length-r.distance,this.track.length); if(gap<120) lane=gateLane(this.time+gap/Math.max(35,r.speed),i)>0?-8:8;});
+    GATES.forEach((u,i)=>{const gap=wrap(u*this.track.length-r.distance,this.track.length); if(gap<188) lane=gateLane(this.time+gap/Math.max(35,r.speed),i)>0?-8:8;});
     r.targetLane=clamp(lane,-f.width/2+4,f.width/2-4);
     // Compensate centrifugal drift, then steer toward the chosen passing lane.
-    const centrifugal=-f.curvature*r.speed*r.speed*.31;
-    const steer=clamp((r.targetLane-r.lane)*.23-r.lateralVelocity*.22-centrifugal/34,-1,1);
-    return {throttle:1,brake:r.speed>target+3?.55:0,steer,drift:radius>.0025 && r.speed>65,boost:r.boost>32 && radius<.0018 && r.speed>65};
+    const centrifugal=lateralLoad(r.speed,f.curvature,false);
+    const steer=clamp((r.targetLane-r.lane)*.23-r.lateralVelocity*.22-centrifugal/43,-1,1);
+    return {throttle:1,brake:r.speed>target+3?.72:0,steer,drift:radius>.0025 && r.speed>65,boost:r.boost>32 && radius<.0018 && r.speed>65};
   }
   step(dt:number, controls:Controls) {
     this.events=[];
@@ -81,15 +89,17 @@ export class Race {
       if(r.recovery>0){r.recovery-=dt;continue;}
       const c=r.id===0?controls:this.ai(r), f=this.track.sample(r.distance);
       r.drifting=c.drift && r.speed>32 && (Math.abs(c.steer)>.12 || Math.abs(f.curvature)>.001);
-      r.boosting=c.boost && r.boost>1 && c.throttle>0 && c.brake===0;
+      r.boosting=c.boost && r.boost>(r.boosting?.4:4) && c.throttle>0 && c.brake===0;
       r.boost=clamp(r.boost + (r.boosting?-24:r.drifting?12:1.2)*dt,0,100);
-      const cap=r.boosting?r.maxSpeed*1.38:r.maxSpeed;
-      const acceleration=c.throttle*(r.boosting?54:35)-c.brake*78-5.2-r.speed*.035;
+      const cap=r.boosting?r.maxSpeed*OVERDRIVE:r.maxSpeed;
+      const thrust=r.boosting?225:125;
+      const drive=r.collisionCooldown>.22?.35:1;
+      const acceleration=c.throttle*(1-c.brake)*thrust*drive-c.brake*142-5.2-r.speed*(c.throttle?.34:.085);
       // Ease out of a boost instead of snapping immediately to cruising speed.
-      if(r.speed>cap)r.speed=Math.max(cap,r.speed-(45+c.brake*78)*dt);
+      if(r.speed>cap)r.speed=Math.max(cap,r.speed-(58+c.brake*128)*dt);
       else r.speed=clamp(r.speed+acceleration*dt,0,cap);
-      const centrifugal=-f.curvature*r.speed*r.speed*(r.drifting?.44:.31);
-      r.lateralVelocity+=(c.steer*(r.drifting?39:34)*(Math.min(r.speed/25,1)) + centrifugal -r.lateralVelocity*(r.drifting?1.4:3.4))*dt;
+      const centrifugal=lateralLoad(r.speed,f.curvature,r.drifting);
+      r.lateralVelocity+=(c.steer*(r.drifting?52:43)*(Math.min(r.speed/25,1)) + centrifugal -r.lateralVelocity*(r.drifting?1.85:3.7))*dt;
       r.lane+=r.lateralVelocity*dt;
       r.slip+=(clamp(c.steer*(r.drifting?.37:.16)-r.lateralVelocity*.012,-.55,.55)-r.slip)*Math.min(1,dt*7);
       const edge=f.width/2-1.9;

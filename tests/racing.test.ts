@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Track, seededRandom } from '../src/track';
-import { Race, advanceProgress, ranking, IDLE, CHECKPOINTS, LAPS, gateLane } from '../src/race';
+import { Race, CRUISE_SPEED, OVERDRIVE, advanceProgress, ranking, IDLE, CHECKPOINTS, LAPS, gateLane } from '../src/race';
 import type { Progress } from '../src/race';
 const track=new Track();
 const progress=():Progress=>({distance:0,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0});
@@ -35,12 +35,31 @@ describe('simulation integration',()=>{
         r.step(1/60,r.ai(r.player));
         for(const racer of r.racers){expect(Number.isFinite(racer.distance)).toBe(true);expect(racer.boost).toBeGreaterThanOrEqual(0);expect(racer.boost).toBeLessThanOrEqual(100);}
       }
-      expect(r.phase).toBe('finished');expect(r.player.nextCheckpoint).toBe(CHECKPOINTS*LAPS+1);expect(r.player.lapTimes).toHaveLength(2);expect(r.player.finishedAt).toBeGreaterThan(100);expect(r.player.finishedAt).toBeLessThan(240);expect(r.racers).toHaveLength(6);
+      expect(r.phase).toBe('finished');expect(r.player.nextCheckpoint).toBe(CHECKPOINTS*LAPS+1);expect(r.player.lapTimes).toHaveLength(2);expect(r.player.finishedAt).toBeGreaterThan(2*track.length/(CRUISE_SPEED*OVERDRIVE));expect(r.player.finishedAt).toBeLessThan(240);expect(r.racers).toHaveLength(6);
       expect(r.racers.every(x=>x.distance>track.length)).toBe(true);
       reports.push({trial,trackLength:Math.round(track.length),time:r.player.finishedAt,racers:r.racers.map(x=>({name:x.name,distance:Math.round(x.distance),impacts:x.impacts,finishedAt:x.finishedAt}))});
     }
     console.log('Full race reports',JSON.stringify(reports));
     expect(reports[0]).toEqual({...reports[1] as object,trial:0});
     r.reset();expect(r.time).toBe(0);expect(r.player.boost).toBe(65);expect(r.player.finishedAt).toBeNull();expect(r.player.lapTimes).toHaveLength(0);expect(r.player.nextCheckpoint).toBe(1);
+  });
+});
+
+describe('Kestrel turbine tuning',()=>{
+  it('launches past 400 km/h within 1.2 seconds and reaches cruise under throttle',()=>{
+    const race=new Race(track);race.reset('racing');
+    const gas={...IDLE,throttle:1};
+    for(let i=0;i<72;i++)race.step(1/60,gas);
+    expect(race.player.speed*3.6).toBeGreaterThan(400);
+    for(let i=0;i<30;i++)race.step(1/60,gas);
+    expect(race.player.speed).toBe(CRUISE_SPEED);
+  });
+  it('builds boost from rest, respects the cap and brakes out of overdrive',()=>{
+    const race=new Race(track);race.reset('racing');
+    for(let i=0;i<78;i++)race.step(1/60,{...IDLE,boost:true,throttle:1});
+    expect(race.player.speed).toBe(CRUISE_SPEED*OVERDRIVE);
+    expect(race.player.boost).toBeLessThan(40);
+    for(let i=0;i<32;i++)race.step(1/60,{...IDLE,brake:1});
+    expect(race.player.speed).toBeLessThan(CRUISE_SPEED);
   });
 });

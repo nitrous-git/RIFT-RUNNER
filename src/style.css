@@ -2,3 +2,56 @@
 @media(max-width:800px){.menu{padding:26px 6vw}.menu h1{font-size:72px;letter-spacing:-4px}.menu-content{max-width:450px}.world-caption{display:none}.bottomline span:last-child{display:none}.hud{padding:20px}.hud-bottom{left:20px;right:20px;bottom:20px}.leaderboard{left:20px;top:125px}.telemetry{width:180px}.speed{font-size:58px}.guide{display:none}.panel{padding:25px}.build{font-size:8px}.description{max-width:290px}.menu-actions{margin:18px 0}.menu h1{margin-top:20px}.subtitle{margin:18px 0}.race-info{margin:18px 0}.hud-left{gap:15px}.turn-guide{top:130px}.route{width:150px}.sector{font-size:10px}.clock strong{font-size:19px}}
 @media(pointer:coarse){.touch-controls{display:flex}}
 @media(max-height:620px){.menu-content{padding:10px 0}.menu h1{font-size:60px;margin:15px 0}.subtitle{margin:12px 0}.description{display:none}.race-info{margin:16px 0}.menu-actions{margin:14px 0}.menu{padding-top:24px;padding-bottom:22px}.panel{max-height:94vh;padding:22px}.leaderboard{display:none}.touch-controls{bottom:115px}.world-caption{bottom:25%}.hud-bottom{bottom:18px}.speed{font-size:56px}.hud{padding-top:16px}.turn-guide{top:20px}.position{font-size:40px}}
+
+/* Circuit selection and timing overlays */
+.menu{background:linear-gradient(90deg,#030b13f5,#060f1ad9 22%,#07132126 54%,transparent 73%),linear-gradient(0deg,#040c16b0,transparent 28%,transparent 75%,#040c1677);padding:5vh 5vw;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:4px;font:700 12px Arial;letter-spacing:3px}
+.brand span{color:var(--orange);margin:0 4px}
+.brand i{display:block;background:var(--orange);width:5px;height:15px;transform:skew(-27deg)}
+.brand i:last-of-type{margin-right:9px}
+.build{font-weight:bold;color:white;text-shadow:0 1px 3px black}
+.menu-content{width:min(365px,34vw);padding:12px 0}
+.menu h1{font:italic 1000 clamp(50px,min(6.9vw,10vh),106px)/.82 'Arial Black',Arial,sans-serif;letter-spacing:-.085em;margin:0 0 4.5vh -.05em;color:#f3f6f7;transform:scaleX(1.05);transform-origin:left}
+.menu h1 em{color:var(--orange);margin-left:6px;letter-spacing:-.05em}
+.menu h1 span{color:#f3f6f7}
+.menu .eyebrow{color:#c1d0db;margin-bottom:12px;font-size:10px}
+.circuits{display:grid;gap:4px}
+.circuits button{display:flex;align-items:center;gap:13px;text-align:left;border:1px solid transparent;border-left:3px solid #71828f77;padding:0 14px;background:#172734ae;height:clamp(50px,7.9vh,76px);color:#a7bdca}
+.circuits button:hover{background:#29404dcc;color:white}
+.circuits button[aria-pressed=true]{color:#fff;border-left-color:var(--orange);background:linear-gradient(90deg,#77411fc9,#253440ce)}
+.circuits button[aria-pressed=true] svg,.circuits button[aria-pressed=true] b{color:var(--orange)}
+.circuits b,.circuits i,.circuits small{font:11px monospace;letter-spacing:.04em}
+.circuits small{display:block;font-size:9px;opacity:.85;letter-spacing:.1em;margin-top:5px}
+.circuits i{margin-left:auto;white-space:nowrap}
+.circuits span{font-size:13px;font-weight:800;letter-spacing:.07em}
+.circuits svg{width:45px;height:38px;flex-shrink:0}
+.menu-actions{margin:2vh 0}
+.play{width:100%;min-width:0;padding:0 23px;height:clamp(44px,7vh,68px)}
+.play b{font-size:21px}
+.play:focus-visible{outline:1px solid #ffffff80;outline-offset:3px}
+.world-caption{bottom:13%;text-align:right}
+.world-caption em{color:var(--orange)}
+.hud{background:linear-gradient(180deg,#050e19a1,transparent 22%,transparent 72%,#040d17b5);text-shadow:0 1px 4px #000a}
+.hud-label,.sector-no,.position small,.lap small,.speed small,.guide,.leader-row i{color:#e1f3fa}
+.leader-row{color:white;background:linear-gradient(90deg,#071322c9,#07132276);font:11px monospace;margin:3px 0}
+.leader-row.you{background:linear-gradient(90deg,#4c2e15e8,#2b2018ad);color:#ffce91}
+.turn-guide{background:#07131bb5;color:white;font-weight:bold}
+.hud .notice:empty{display:none}
+.hud .notice{background:#081722a8;padding:6px 12px}
+@media(max-width:1000px){.menu-content{width:min(335px,42vw)}.circuits button{padding:0 9px;gap:9px}.circuits i{font-size:10px}.circuits svg{width:35px}.circuits span{font-size:11px}.circuits small{font-size:8px}}
+@media(max-width:700px),(max-aspect-ratio:1/1){
+.menu{padding:4vh 6vw;background:linear-gradient(0deg,#060f1af7 20%,#060f1a99 50%,transparent 76%,#060f1a99)}
+.menu-content{margin:auto 0 0;width:min(100%,380px)}
+.menu h1{font-size:clamp(34px,8vw,48px);margin-bottom:18px}
+.menu h1 span{display:inline}.menu h1 em{margin:0 .06em}
+.menu .build,.world-caption,.bottomline,.leaderboard,.guide{display:none}
+.hud{padding:16px}.telemetry{width:140px}.speed{font-size:40px}.route{width:105px}
+.turn-guide{top:105px;white-space:nowrap;font-size:9px}.touch-controls{left:8px;right:8px;bottom:105px}
+.touch-controls button{width:13vw;font-size:9px}.hud-bottom{left:14px;right:14px}
+.hud-left{gap:12px}.clock strong{font-size:17px}.position{font-size:36px}.lap{font-size:22px}
+}
+@media(max-height:525px) and (orientation:landscape){
+.menu{padding:3vh 5vw}.menu-content{padding:7px 0;width:310px}.menu h1{font-size:39px;margin:0 0 12px}.menu h1 span{display:inline}
+.menu .eyebrow,.bottomline{display:none}.circuits button{height:40px}.circuits svg{height:28px}
+.play{height:37px}.menu-actions{margin:10px 0}.touch-controls button{width:46px;height:44px}.touch-controls{bottom:94px}.turn-guide{top:18px}
+}
