@@ -55,3 +55,15 @@
 .menu .eyebrow,.bottomline{display:none}.circuits button{height:40px}.circuits svg{height:28px}
 .play{height:37px}.menu-actions{margin:10px 0}.touch-controls button{width:46px;height:44px}.touch-controls{bottom:94px}.turn-guide{top:18px}
 }
+
+.garage{display:flex;gap:5px;margin-top:1.7vh}
+.garage button{display:flex;align-items:center;justify-content:center;gap:9px;flex:1;
+  font:800 11px Arial;letter-spacing:.08em;height:clamp(39px,5.4vh,60px);border:1px solid #b9d5dd45;color:#c5d4e0;background:#08131bd6}
+.garage button[aria-pressed=true]{border-color:var(--orange);color:white;background:#192630ed}
+.garage button:hover{background:#243f4d}
+.garage i{width:13px;height:13px;transform:skew(-17deg);background:linear-gradient(90deg,#2cb1ac 61%,#ee9747 61%)}
+.garage [data-vehicle=kestrel] i{background:linear-gradient(90deg,#c8d4d6 61%,#ed4723 61%)}
+#model-type{letter-spacing:.22em}
+@media(max-height:730px){.menu h1{font-size:min(6.2vw,9vh);margin-bottom:3vh}.menu{padding-block:3.5vh}.menu-content{padding:6px 0}.circuits button{height:clamp(38px,7vh,52px)}}
+@media(max-height:525px) and (orientation:landscape){.garage button{height:30px;font-size:10px}.menu h1{margin-bottom:9px}.circuits button{height:35px}.menu-actions{margin:7px 0}}
+@media(max-width:700px),(max-aspect-ratio:1/1){.menu h1{font-size:clamp(28px,8vw,44px);margin-bottom:14px}.circuits button{height:clamp(42px,6.2vh,62px)}.garage button{height:38px}.boost-head{letter-spacing:1px}}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Track, seededRandom } from '../src/track';
-import { Race, CRUISE_SPEED, OVERDRIVE, advanceProgress, ranking, IDLE, CHECKPOINTS, LAPS, gateLane } from '../src/race';
+import { Race, CRUISE_SPEED, SUSTAINED, OVERDRIVE, advanceProgress, ranking, IDLE, CHECKPOINTS, LAPS, gateLane } from '../src/race';
 import type { Progress } from '../src/race';
 const track=new Track();
 const progress=():Progress=>({distance:0,nextCheckpoint:1,finishedAt:null,lapTimes:[],lapStart:0});
@@ -22,6 +22,21 @@ describe('simulation integration',()=>{
   it('charges drift, spends boost, clamps energy and responds to steering/braking',()=>{const r=new Race(track);r.phase='racing';const p=r.player;p.speed=75;p.boost=50;const lane=p.lane;for(let i=0;i<30;i++)r.step(1/60,{throttle:1,brake:0,steer:.4,drift:true,boost:false});expect(p.lane).toBeGreaterThan(lane);expect(p.boost).toBeGreaterThan(50);const b=p.boost;for(let i=0;i<60;i++)r.step(1/60,{throttle:1,brake:0,steer:0,drift:false,boost:true});expect(p.boost).toBeLessThan(b);const speed=p.speed;r.step(.05,{...IDLE,brake:1});expect(p.speed).toBeLessThan(speed);expect(p.boost).toBeGreaterThanOrEqual(0);expect(p.boost).toBeLessThanOrEqual(100);});
   it('recovers backwards to the last checkpoint without gaining progress',()=>{const r=new Race(track);r.phase='racing';for(let i=0;i<400;i++)advanceProgress(r.player,r.player.distance+1,track.length,i/60);const before=r.player.distance,cp=r.player.nextCheckpoint;r.recover(r.player);expect(r.player.distance).toBeLessThanOrEqual(before);expect(r.player.nextCheckpoint).toBe(cp);expect(r.player.recovery).toBeGreaterThan(0);expect(r.player.lane).toBe(0);});
   it('penalizes wall contact and falls at exposed edges',()=>{const r=new Race(track);r.phase='racing';r.player.speed=80;r.player.lane=30;r.step(1/60,IDLE);expect(r.player.impacts).toBe(1);expect(r.player.speed).toBeLessThan(65);r.player.distance=track.length*.5;r.player.nextCheckpoint=13;r.player.lane=20;r.step(1/60,IDLE);expect(r.player.recovery).toBeGreaterThan(0);});
+  it('can steer off an exposed bridge at 60 Hz, recover and continue',()=>{
+    const r=new Race(track);r.reset('racing');
+    const p=r.player;
+    for(let i=0;i<60*60 && p.distance<track.length*.48;i++)r.step(1/60,r.ai(p));
+    expect(p.distance).toBeGreaterThanOrEqual(track.length*.48);
+    const impacts=p.impacts;
+    for(let i=0;i<120 && p.recovery<=0;i++){
+      r.step(1/60,{...IDLE,throttle:1,boost:true,drift:true,steer:1});
+    }
+    expect(p.recovery).toBeGreaterThan(0);
+    expect(p.impacts).toBe(impacts);
+    expect(p.lane).toBe(0);
+    for(let i=0;i<60*15 && p.distance<track.length*.57;i++)r.step(1/60,r.ai(p));
+    expect(p.distance).toBeGreaterThanOrEqual(track.length*.57);
+  });
   it('does not gain starting-grid distance by recovering',()=>{const r=new Race(track),before=r.player.distance;r.recover(r.player);expect(r.player.distance).toBeLessThanOrEqual(before);});
   it('eases down from boost speed instead of snapping',()=>{const r=new Race(track);r.phase='racing';r.player.speed=150;r.step(1/60,{...IDLE,throttle:1});expect(r.player.speed).toBeGreaterThan(149);expect(r.player.speed).toBeLessThan(150);});
   it('lets all five rivals finish ahead of a slower player without teleporting',()=>{const r=new Race(track);r.reset('racing');r.player.maxSpeed=75;for(let i=0;i<60*250 && r.phase==='racing';i++)r.step(1/60,r.ai(r.player));expect(r.phase).toBe('finished');expect(r.racers.every(x=>x.finishedAt!==null)).toBe(true);expect(ranking(r.racers).at(-1)?.id).toBe(0);});
@@ -41,7 +56,7 @@ describe('simulation integration',()=>{
     }
     console.log('Full race reports',JSON.stringify(reports));
     expect(reports[0]).toEqual({...reports[1] as object,trial:0});
-    r.reset();expect(r.time).toBe(0);expect(r.player.boost).toBe(65);expect(r.player.finishedAt).toBeNull();expect(r.player.lapTimes).toHaveLength(0);expect(r.player.nextCheckpoint).toBe(1);
+    r.reset();expect(r.time).toBe(0);expect(r.player.boost).toBe(100);expect(r.player.finishedAt).toBeNull();expect(r.player.lapTimes).toHaveLength(0);expect(r.player.nextCheckpoint).toBe(1);
   });
 });
 
@@ -58,8 +73,30 @@ describe('Kestrel turbine tuning',()=>{
     const race=new Race(track);race.reset('racing');
     for(let i=0;i<78;i++)race.step(1/60,{...IDLE,boost:true,throttle:1});
     expect(race.player.speed).toBe(CRUISE_SPEED*OVERDRIVE);
-    expect(race.player.boost).toBeLessThan(40);
+    expect(race.player.boost).toBeCloseTo(92.2);
     for(let i=0;i<32;i++)race.step(1/60,{...IDLE,brake:1});
     expect(race.player.speed).toBeLessThan(CRUISE_SPEED);
+  });
+});
+
+describe('sustained afterburner',()=>{
+  it('never cuts throttle with empty reserve and restores peak power by drifting',()=>{
+    const race=new Race(track);race.reset('racing');
+    const p=race.player; p.boost=0; p.speed=CRUISE_SPEED*SUSTAINED;
+    for(let i=0;i<60;i++) {
+      race.step(1/60,{...IDLE,boost:true,throttle:1});
+      expect(p.boosting).toBe(true);expect(p.speed).toBe(CRUISE_SPEED*SUSTAINED);
+    }
+    for(let i=0;i<30;i++)race.step(1/60,{...IDLE,boost:true,drift:true,steer:.45,throttle:1});
+    expect(p.boosting).toBe(true);expect(p.boost).toBeGreaterThan(11);
+    expect(p.speed).toBeGreaterThan(CRUISE_SPEED*SUSTAINED);
+  });
+  it('recovers charge on lift and immediately drops boost on brake',()=>{
+    const race=new Race(track);race.reset('racing');
+    const p=race.player;p.boost=0;p.speed=CRUISE_SPEED*SUSTAINED;
+    race.step(1/60,{...IDLE,throttle:1,boost:true,brake:1});
+    expect(p.boosting).toBe(false);
+    for(let i=0;i<60;i++)race.step(1/60,{...IDLE,throttle:1});
+    expect(p.boost).toBeGreaterThan(34);
   });
 });

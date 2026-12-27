@@ -62,40 +62,104 @@ function texture(bytes: Uint8Array, n: number) {
   return map;
 }
 
-// Tiled value noise. Generate sediment bands and fracture detail once at load, not per fragment.
+// One periodic relief atlas: tangent slopes in RG, chipped height in B, cavity
+// exposure in A. All octaves and multi-radius occlusion are baked once on load.
 function sandstone() {
-  const rand = seededRandom(302);
-  const noise = Float32Array.from({length:65536}, () => rand()-.5);
-  function sample(x: number, y: number) {
-    const i = Math.floor(x), j = Math.floor(y);
-    const v = (a: number,b: number) => noise[(a&255) + (b&255)*256];
-    x -= i; y -= j;
-    x *= x*(3-2*x); y *= y*(3-2*y);
-    return (v(i,j)*(1-x)+v(i+1,j)*x)*(1-y) + (v(i,j+1)*(1-x)+v(i+1,j+1)*x)*y;
+  const rand=seededRandom(302), n=512;
+  const noise=Float32Array.from({length:65536},()=>rand()-.5);
+  function field(u:number,v:number,xCount:number,yCount=xCount) {
+    const x=u*xCount, y=v*yCount;
+    const ix=Math.floor(x), iy=Math.floor(y);
+    let a=x-ix, b=y-iy;
+    a*=a*(3-2*a); b*=b*(3-2*b);
+    const l=ix&(xCount-1), r=(ix+1)&(xCount-1);
+    const t=256*(iy&(yCount-1)), s=256*((iy+1)&(yCount-1));
+    return (1-b)*((1-a)*noise[t+l]+a*noise[t+r])+b*((1-a)*noise[s+l]+a*noise[s+r]);
   }
-  // A tileable low-frequency field breaks up the straight lines of the sediment.
-  function grain(u:number,v:number,n:number) {
-    const x=u*n, y=v*n;
-    const i=Math.floor(x), j=Math.floor(y), a=x-i, b=y-j;
-    const read=(ix:number,iy:number)=>noise[(ix&(n-1))+256*(iy&(n-1))];
-    return ((1-a)*read(i,j)+a*read(i+1,j))*(1-b)+((1-a)*read(i,j+1)+a*read(i+1,j+1))*b;
+  const height=new Float32Array(n*n);
+  for(let j=0;j<n;j++) for(let i=0;i<n;i++) {
+    const u=i/n, v=j/n;
+    const large=field(u,v,4), medium=field(u,v,16);
+    const grains=field(u,v,128)*.68+field(u,v,256)*.48+(rand()-.5)*.27;
+    const flake=field(u,v,32,64)+.5*field(u,v,64,128);
+    // Domain-warped vertical joints intersect horizontally undercut sediment.
+    const x=u+medium*.018+large*.032+grains*.003;
+    const y=v+field(u,v,8)*.026+.007*flake+.0025*grains;
+    const split=Math.abs(field(x,y,16,4)+.12*field(x,y,64,16));
+    const fracture=Math.max(0,1-split*18)*(.43+medium*.56);
+    const bed=field(x,y,4,32)+field(x,y,8,128)*.39;
+    const joint=Math.max(0,1-Math.abs(bed+.23)*18);
+    const outcrop=field(x,y,8,16)+.54*field(x,y,16,32);
+    const layers=.31*bed+.06*Math.floor(outcrop*6)+.063*Math.floor(field(x,y,4,16)*5);
+    height[j*n+i]=clamp(.57+layers+.21*large+.11*flake+.12*grains-.37*fracture-.085*joint,.02,.99);
   }
-  const n = 512, bytes = new Uint8Array(n*n*4);
-  for (let j=0;j<n;j++) for (let i=0;i<n;i++) {
-    const u = i/n, v = j/n;
-    const ore = grain(u,v,8)*.7 + grain(u,v,16)*.45;
-    const chips = sample(u*256,v*256)*.7 + grain(u,v,64)*.5;
-    const y = v + .017*ore + .011*Math.sin(tau*u) + .002*Math.sin(tau*(u*4+v*3)) + .003*chips;
-    const rock = chips*.54 + .48*sample(u*256,y*256) + .48*grain(u,v,128);
-    const band = sample(0,y*256);
-    const streak = Math.abs(grain(u+.02*ore, y*.5+.007*chips,32));
-    const fracture = Math.max(0,.065-streak)*5;
-    const stratum = Math.sin(tau*y*3) + .52*Math.sin(tau*y*8) + .22*Math.cos(tau*u*7);
-    const tone = clamp(.81 + band*.17 + rock*.4 + ore*.32 - fracture + stratum*.077 + (rand()-.5)*.23, .26, 1.25);
-    const sand = clamp(stratum*.35+.42-ore*1.35,0,1);
-    bytes.set([198*tone, (107+40*sand)*tone, (68+39*sand)*tone,255],4*(i+j*n));
+  const packed=new Uint8Array(n*n*4);
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
+    const i=y*n+x, h=height[i];
+    const row=n*y;
+    let gx=0,gy=0,occ=0;
+    for(let r=1;r<=16;r*=4) {
+      const a=height[row+((x-r)&511)], b=height[row+((x+r)&511)];
+      const c=height[((y-r)&511)*n+x], d=height[((y+r)&511)*n+x];
+      gx+=(a-b)/r; gy+=(c-d)/r;
+      occ+=Math.max(0,(a+b+c+d)*.25-h)/Math.sqrt(r);
+    }
+    packed[i*4]=clamp(128+gx*360,0,255);
+    packed[i*4+1]=clamp(128+gy*360,0,255);
+    packed[i*4+2]=h*255;
+    packed[i*4+3]=clamp(255-occ*860,35,255);
   }
-  return texture(bytes, n);
+  const map=texture(packed,n);
+  map.colorSpace=T.NoColorSpace;
+  map.anisotropy=2;
+  return map;
+}
+
+// Projection in metres keeps strata continuous across ledges, fractured
+// buttresses and fallen stones. Fine relief is filtered independently.
+function geology(map:T.Texture,vertexColors=true) {
+  const mat=new T.MeshLambertMaterial({map,vertexColors});
+  mat.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader
+      .replace('#include <map_fragment>', '')
+      .replace('#include <normal_fragment_maps>', `
+        vec3 p=cameraPosition-(vViewPosition*mat3(viewMatrix));
+        vec3 n=normalize(normal*mat3(viewMatrix));
+        vec3 w=n*n; w*=w; w/=max(.00001,w.x+w.y+w.z);
+        vec3 q=p*.026;
+        q.y+=.019*sin(p.z*.06+p.x*.017)+.036*sin(p.x*.032);
+        vec4 x=texture2D(map,q.zy);
+        vec4 y=texture2D(map,q.xz);
+        vec4 z=texture2D(map,q.xy);
+        vec4 broad=x*w.x+y*w.y+z*w.z;
+        // Offset the micro layer with the underlying height to break projection repetition.
+        vec3 fine=q*6.37+vec3(.07,.31,.53)+.007*(broad.b-.5)*normalize(p-cameraPosition);
+        vec4 a=texture2D(map,fine.zy);
+        vec4 b=texture2D(map,fine.xz);
+        vec4 c=texture2D(map,fine.xy);
+        vec4 chip=a*w.x+b*w.y+c*w.z;
+        vec2 dx=(x.rg-.502)*2.1+(a.rg-.502)*1.36;
+        vec2 dy=(y.rg-.502)*2.1+(b.rg-.502)*1.36;
+        vec2 dz=(z.rg-.502)*2.1+(c.rg-.502)*1.36;
+        vec3 g=w.x*vec3(0.,dx.y,dx.x)+w.y*vec3(dy.x,0.,dy.y)+w.z*vec3(dz,0.);
+        vec3 relief=normalize(n+g-n*dot(n,g));
+        normal=normalize(mat3(viewMatrix)*relief);
+        float ore=texture2D(map,p.xy*.006+p.zz*vec2(.003,.002)).b;
+        float dust=smoothstep(.19,.85,relief.y+.18*chip.b);
+        vec3 tint=mix(vec3(.175,.074,.05),vec3(.65,.32,.162),
+          smoothstep(.17,.82,ore*.48+broad.b*.48+chip.b*.22));
+        tint=mix(tint,vec3(.73,.48,.266),dust*.56);
+        float ao=(.14+.86*broad.a)*(.29+.71*chip.a);
+        // Streaking follows mineral runoff down the relief. Dry exposed
+        // benches collect pale dust while shaded incisions retain iron oxide.
+        float mineral=.57+.66*broad.b+.42*chip.b;
+        float varnish=texture2D(map,vec2(p.x*.088+p.z*.041,p.y*.010)).b;
+        float wash=(1.-dust)*smoothstep(.31,.68,varnish);
+        diffuseColor.rgb*=tint*ao*mineral*mix(vec3(.72,.69,.65),vec3(1.07,1.06,1.),wash+dust);
+        totalEmissiveRadiance+=vec3(.009,.005,.003)*ao;
+      `);
+  };
+  return mat;
 }
 
 // Indexed strips with baked occlusion in the slots between ledges.
@@ -104,6 +168,7 @@ class Strata {
   uv: number[] = [];
   rgb: number[] = [];
   index: number[] = [];
+  coarse: number[] = [];
   vertex(p: T.Vector3, u: number, v: number, color: T.Color) {
     this.pos.push(p.x,p.y,p.z);
     this.uv.push(u,v);
@@ -117,7 +182,8 @@ class Strata {
     g.setAttribute('position',new T.Float32BufferAttribute(this.pos,3));
     g.setAttribute('uv',new T.Float32BufferAttribute(this.uv,2));
     g.setAttribute('color',new T.Float32BufferAttribute(this.rgb,3));
-    g.setIndex(this.index);
+    g.setIndex(this.coarse.length?this.index.concat(this.coarse):this.index);
+    g.setDrawRange(0,this.index.length);
     g.computeVertexNormals();
     const mesh = new T.Mesh(g,mat);
     scene.add(mesh);
@@ -137,40 +203,125 @@ function dunes(scene: T.Scene) {
     grid.vertex(new V(x,y,z), x/159,z/170,color);
     if (i<n && j<n) grid.quad(i+j*(n+1),n+1);
   }
-  const random = seededRandom(388);
-  const grain = new Uint8Array(256*256*4);
-  for(let i=0;i<grain.length;i+=4) {
-    const u=i/4%256, v=Math.floor(i/1024);
-    const r=197+11*Math.sin(tau*u*22/256+Math.sin(tau*v/128)*4+random())+random()*46;
-    grain.set([r,r,r,255],i);
+  // Wind streaks and mixed gravel are baked at two different scales. The
+  // coarse dune field receives very low-frequency tinting from the same tile.
+  const random=seededRandom(388), nTex=512;
+  const grain=new Uint8Array(nTex*nTex*4);
+  for(let y=0;y<nTex;y++) for(let x=0;x<nTex;x++) {
+    const u=tau*x/nTex, v=tau*y/nTex;
+    const streak=Math.sin(4*u+Math.sin(v)*1.2)+Math.sin(v*3+u*2);
+    const ripple=Math.sin(27*u+5*Math.sin(v*2)+3*Math.cos(u*3+v*4)+.25*random());
+    const grit=Math.min(255,188+15*streak+8*ripple+49*random());
+    grain.set([grit,grit*.978,grit*.936,255],4*(x+y*nTex));
   }
-  const sand=new T.MeshLambertMaterial({vertexColors:true,map:texture(grain,256)});
+  for(let i=0;i<1400;i++) {
+    const x0=Math.floor(random()*nTex), y0=Math.floor(random()*nTex);
+    const r=1+random()**4*7;
+    for(let y=-Math.ceil(r);y<=r;y++) for(let x=-Math.ceil(r);x<=r;x++) {
+      const z=(x*x+y*y*1.65)/(r*r);
+      if(z>1) continue;
+      const px=4*(((y+y0)&511)*nTex+((x+x0)&511));
+      const shade=clamp(.7+(.32*x-.44*y)/r-.35*z+random()*.22,.25,1.2);
+      for(let k=0;k<3;k++) grain[px+k]=Math.min(255,grain[px+k]*shade);
+    }
+  }
+  const fine=texture(grain,nTex);
+  const sand=new T.MeshLambertMaterial({vertexColors:true,map:fine,bumpMap:fine,bumpScale:.056});
+  sand.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+      vec3 wide=texture2D(map,vMapUv*.21).rgb;
+      vec3 sand=texture2D(map,vMapUv*1.65).rgb;
+      vec3 grain=texture2D(map,vMapUv*5.53).rgb;
+      diffuseColor.rgb*=mix(sand,grain,.32)*(.62+.58*wide);
+    `);
+  };
   grid.mesh(scene,sand);
   return sand;
+}
+
+// Rounded mass, asymmetric cleaved faces, undercut foot. The same profile is
+// available as a low-resolution silhouette for distant talus fields.
+function boulder(segments:number) {
+  const g=new T.BufferGeometry();
+  const pos:number[]=[], uv:number[]=[], index:number[]=[];
+  const levels=segments>6?[[-.94,0],[-.61,.86],[-.06,1],[.26,.96],[.38,.8],[.74,.66],[.89,0]]:
+    [[-.92,0],[-.13,1],[.49,.8],[.9,0]];
+  levels.forEach(([h,r],j)=>{
+    for(let i=0;i<segments;i++) {
+      const a=i*tau/segments;
+      const w=r*(.86+.106*Math.cos(3*a+h)+.064*Math.sin(5*a+2*h));
+      pos.push(Math.cos(a)*w+h*.12,h+r*(.093*Math.cos(a*3)+.106*Math.sin(2*a+h)),Math.sin(a)*w*.89);
+      uv.push(i/segments,h);
+      const k=j*segments+i, next=j*segments+(i+1)%segments;
+      if(j+1<levels.length) index.push(k,k+segments,next,next,k+segments,next+segments);
+    }
+  });
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Place gravel barycentrically on the actual triangles so it follows uneven
+// slopes. A small baked contact patch under each large stone ties it to the soil.
+function scatter(banks:Strata,stones:Batch,random:()=>number) {
+  const chips=new Batch();
+  const a=new V(), b=new V(), c=new V();
+  for(let i=0;i<banks.index.length;i+=3) {
+    const k=banks.index[i];
+    const col=k%9;
+    if(col<2||col>5) continue;
+    a.fromArray(banks.pos,k*3);
+    if(a.y<8) continue;
+    b.fromArray(banks.pos,banks.index[i+1]*3);
+    c.fromArray(banks.pos,banks.index[i+2]*3);
+    const count=random()>.7?6:1;
+    for(let j=0;j<count;j++) {
+      const t=random(), s=random()*(1-t);
+      const p=a.clone().multiplyScalar(1-t-s).addScaledVector(b,t).addScaledVector(c,s);
+      const r=.08+.50*random()**3;
+      p.y-=r*.09;
+      const q=new T.Quaternion().setFromEuler(new T.Euler(.35*random(),6*random(),.2*random()));
+      chips.add(p,r,r*(.4+random()*.44),r*.8,random()>.5?0xc49366:0x926445,q);
+    }
+  }
+  const scales=new V(), center=new V();
+  for(const entry of stones.entries) {
+    scales.setFromMatrixScale(entry.matrix);
+    center.setFromMatrixPosition(entry.matrix);
+    const radius=scales.x*1.28+2;
+    for(let j=0;j<banks.pos.length;j+=3) {
+      const dx=center.x-banks.pos[j];
+      if(Math.abs(dx)>radius) continue;
+      const dz=center.z-banks.pos[j+2];
+      const strength=Math.min(1,(dx*dx+dz*dz)/(radius*radius));
+      if(strength<1) {
+        const shade=.56+.44*strength;
+        for(let k=0;k<3;k++) banks.rgb[j+k]*=shade;
+      }
+    }
+  }
+  return chips;
 }
 
 // Wind-cut shoulders follow the floor of the two low valleys. The middle
 // climb deliberately opens out so the mirror field and long drop stay visible.
 function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) {
   const rng = seededRandom(14881);
-  const rock = new T.MeshLambertMaterial({map,flatShading:true});
-  const chips = new T.IcosahedronGeometry(1);
-  const vertices = chips.attributes.position;
-  for(let i=0;i<vertices.count;i++) {
-    const x=vertices.getX(i), y=vertices.getY(i), z=vertices.getZ(i);
-    const scale=.92+.077*Math.sin(28*x+11*z+7*y);
-    vertices.setXYZ(i,x*scale,Math.min(y,.65)*scale,z*scale);
-  }
-  chips.computeVertexNormals();
-  const chunks:T.InstancedMesh[]=[];
+  const rock = geology(map,false);
+  const chips=boulder(9), distant=boulder(5), small=new T.OctahedronGeometry();
+  const gravel=new T.MeshLambertMaterial({flatShading:true});
+  const pebbles=seededRandom(4472);
+  const chunks:{rocks:T.InstancedMesh;far:T.InstancedMesh;grit:T.InstancedMesh}[]=[];
   const sandBlows:T.Vector3[]=[];
   const widths=[11,18,23,29,37,49,66,91,129];
   const strength=[0,0,.18,.43,.79,1.2,1.16,.65,0];
   const floor=[-12,-4,-1,0,2,2,1,-4,-30];
   const tint=[.44,.57,.89,.95,.9,.83,.74,.8,.61];
-  const rows=80, count=12;
+  const rows=40, count=24;
   for(let strip=0;strip<count;strip++) {
-    if(strip===5 || strip===6) continue;
+    if(strip>=10 && strip<=13) continue;
     const stones=new Batch(), banks=new Strata();
     for(const side of [-1,1]) for(let i=0;i<=rows;i++) {
       const u=(strip+i/rows)/count, d=track.length*u;
@@ -190,7 +341,7 @@ function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) 
         const y=under+floor[j]+relief;
         const retreat=T.MathUtils.smoothstep(j,5,8);
         p.y=T.MathUtils.lerp(y,-38,Math.max(retreat,drop));
-        const color=new T.Color(0xecac71).multiplyScalar(tint[j]*(.92+.066*ripple));
+        const color=new T.Color(0xf5bd89).multiplyScalar(tint[j]*(1.15+.085*ripple));
         banks.vertex(p,p.x/21,p.z/21,color);
         if(k<widths.length-1 && i<rows) banks.quad(start+k,widths.length);
         if(j<3 || j>6 || drop>.45 || i===rows) continue;
@@ -211,16 +362,20 @@ function valley(scene: T.Scene, track: Track, sand: T.Material, map: T.Texture) 
         }
       }
     }
+    const grit=scatter(banks,stones,pebbles).build(scene,small,gravel);
     banks.mesh(scene,sand).receiveShadow=true;
     const cluster=stones.build(scene,chips,rock);
     cluster.castShadow=cluster.receiveShadow=true;
-    chunks.push(cluster);
+    chunks.push({rocks:cluster,far:stones.build(scene,distant,rock),grit});
   }
   const drift=steam(scene,sandBlows,true);
   return (pos:T.Vector3,time:number)=>{
-    for(const m of chunks) {
-      const bounds=m.boundingSphere!;
-      m.visible=bounds.center.distanceToSquared(pos)<(bounds.radius+735)**2;
+    for(const {rocks,far,grit} of chunks) {
+      const bounds=rocks.boundingSphere!;
+      const gap=bounds.center.distanceTo(pos)-bounds.radius;
+      rocks.visible=gap<220;
+      far.visible=!rocks.visible && gap<830;
+      grit.visible=gap<154;
     }
     drift(time);
   };
@@ -231,37 +386,70 @@ function desert(scene: T.Scene, track: Track): Animate {
   const map = sandstone();
   const sand=dunes(scene);
   const updateValley=valley(scene,track,sand,map);
-  const rock = new T.MeshLambertMaterial({map,bumpMap:map,bumpScale:.39,vertexColors:true,flatShading:true});
+  const rock = geology(map);
   const cells = new Map<string, Strata>();
   // Layers progress from the wide talus apron to the projecting capstone.
   const ledges = [[0,1,.52],[.24,.93,.8],[.33,.76,.95],[.36,.72,.67],[.4,.74,.9],
     [.58,.67,.88],[.59,.65,.65],[.62,.68,1],[.78,.63,1],[.81,.54,.72],
     [.9,.52,.88],[.935,.55,.65],[.95,.59,.88],[.99,.58,1.12],[1,.54,1.38],[1.01,0,1.32]];
   const distant = ledges.filter((_,i) => [0,2,5,8,10,12,14,15].includes(i));
-  const bridge = [[-.15,0,.59],[0,.77,.72],[.28,.85,.88],[.44,.86,.83],[.48,.93,.95],
-    [.83,.88,.93],[.96,.73,1.05],[1,0,1.18]];
   function mesa(p: T.Vector3, radius: number, top: number, base = -38, sides = 16, layers = ledges) {
-    const key = Math.floor(p.x/630)+':'+Math.floor(p.z/630);
-    let cell = cells.get(key);
-    if (!cell) cells.set(key,cell=new Strata());
-    const seed = random()*tau, squeeze = .55 + random()*.43, skew = random()*.16-.08;
-    const tint = new T.Color().setRGB(1,.9+random()*.2,.83+random()*.24);
-    const ribs = Array.from({length:sides},() => random());
-    const offset = cell.pos.length/3;
-    const repeat = Math.max(1,Math.round(tau*radius/84));
-    layers.forEach(([h,r,light],j) => {
-      for (let k=0;k<=sides;k++) {
-        const a = (k%sides)*tau/sides, b = a+seed, rib = ribs[k%sides];
-        const shear = Math.sin(7*a+41*h+seed);
-        const width = radius*r*(.68 + rib*.22 + .057*Math.cos(a*3+seed) + .046*Math.sin(5*a+11*h) + shear*.045);
-        const y = base + (top-base)*(h + Math.cos(a*3+seed+h)*.027*r + (rib-.5)*.032*r);
-        const pos = new V(p.x + Math.cos(b)*width + radius*h*skew, y, p.z + Math.sin(b)*width*squeeze);
-        const color = tint.clone().multiplyScalar(light*(.67+rib*.4));
-        cell!.vertex(pos,repeat*k/sides, y/64 + Math.sin(a+seed)*.035 + seed, color);
-        if(k<sides && j<layers.length-1) cell!.quad(offset + j*(sides+1)+k,sides+1);
+    const close=layers!==distant;
+    const block=close?353:720;
+    const key=block+':'+Math.floor(p.x/block)+':'+Math.floor(p.z/block);
+    let cell=cells.get(key);
+    if(!cell) cells.set(key,cell=new Strata());
+    const seed=random()*tau, squeeze=.64+random()*.35, skew=random()*.15-.075;
+    const tint=new T.Color().setRGB(.84,.73+random()*.18,.72+random()*.24);
+    const ribs=Array.from({length:sides},()=>random());
+    const detail=seededRandom(Math.floor(seed*138257));
+    const divisions=sides*2;
+    const flutes=Array.from({length:divisions},()=>detail());
+    const offset=cell.pos.length/3;
+    const profile:number[][]=[];
+    for(let i=0;i<layers.length;i++) {
+      const [h,r,light]=layers[i];
+      const [last,lower]=layers[Math.max(0,i-1)];
+      if(close && i>0 && h-last>.095 && lower>0 && r>0) {
+        const mid=last+(h-last)*(.36+detail()*.27);
+        const edge=lower*.5+r*.5;
+        profile.push([mid-.007,edge+.021,.82],[mid,edge-.012,.49]);
+      }
+      const taper=close && i>0 && i<layers.length-1 ? .97+detail()*.076:1;
+      profile.push([h,r*taper,light]);
+    }
+    profile.forEach(([h,r,light],j)=>{
+      for(let k=0;k<divisions;k++) {
+        const a=k*tau/divisions, b=a+seed;
+        const rib=ribs[Math.floor(k*sides/divisions)];
+        const flute=flutes[k];
+        const lobes=.072*Math.sin(a*3+seed+h)+.05*Math.sin(a*5+9*h+seed);
+        const blockEdge=.035*Math.floor(2.6*Math.sin(3*a+seed+h*8));
+        const erosion=close?.065*(flute-.5)+.039*(detail()-.5):0;
+        const width=radius*r*clamp(.68+rib*.22+lobes+blockEdge+erosion,.51,.98);
+        const slope=Math.cos(a*2+seed+h)*.033+(rib-.5)*.026+(flute-.5)*.022;
+        const y=base+(top-base)*(h+slope*r+(detail()-.5)*.012*r);
+        const pos=new V(p.x+Math.cos(b)*width+radius*h*skew,y,p.z+Math.sin(b)*width*squeeze);
+        const cavity=.5+.4*rib+.24*flute;
+        const color=tint.clone().multiplyScalar(light*cavity);
+        cell!.vertex(pos,k/divisions,h,color);
+        if(j<profile.length-1) {
+          const i=offset+j*divisions+k, next=offset+j*divisions+(k+1)%divisions;
+          cell!.index.push(i,i+divisions,next, next,i+divisions,next+divisions);
+        }
       }
     });
+    // The far silhouette reuses the same vertex stream and normals. Decimate
+    // its radial and vertical sampling without rebuilding any GPU buffers.
+    for(let j=0;j<profile.length-1;j+=2) {
+      const rise=Math.min(2,profile.length-1-j)*divisions;
+      for(let k=0;k<divisions;k+=2) {
+        const i=offset+j*divisions+k, edge=offset+j*divisions+(k+2)%divisions;
+        cell.coarse.push(i,i+rise,edge, edge,i+rise,edge+rise);
+      }
+    }
   }
+
 
   // Start in open terrain, climb onto a huge exposed ridge, then thread the canyon.
   const boulders = Array.from({length:8},() => new Batch());
@@ -298,22 +486,47 @@ function desert(scene: T.Scene, track: Track): Animate {
     mesa(p,r,68+random()**1.6*340,-53,11,distant);
     if(random()<.52) mesa(p,r*.51,290+random()*162,-30,9,distant);
   }
-  // Pairs of natural bridges. Bottom lip clearance >40 m even with track camber.
+  // Natural bridges grow down into their piers. The loft follows a parabolic
+  // intrados with a broken run of capstones and a fluted, undercut underside.
   for(const u of [.047,.288,.715,.891]) {
     const d = track.length*u;
-    const {p} = site(track,d,0);
+    const {p,right,ahead} = site(track,d,0);
     for(const s of [-1,1]) {
       const edge = site(track,d,s*95).p;
       mesa(edge,67,p.y+105+random()*34);
-      mesa(site(track,d,s*72).p,48,p.y+91,p.y+30,16,bridge);
+      mesa(site(track,d,s*71).p,51,p.y+101,-23,16,ledges);
     }
-    mesa(p,100,p.y+95,p.y+53,16,bridge);
+    const span=new Strata();
+    const segments=34, rings=47;
+    const pattern=seededRandom(d*100);
+    const pow=(v:number)=>Math.sign(v)*Math.pow(Math.abs(v),.72);
+    for(let i=0;i<=rings;i++) {
+      const t=i/rings*2-1, x=t*87;
+      const plane=pattern()-.5;
+      const foot=58-47*t*t+3.1*Math.sin(8*t+d)+plane*3.8;
+      const roof=96-8*t*t+6*Math.sin(7*t)+plane*3.3;
+      for(let j=0;j<segments;j++) {
+        const theta=tau*j/segments, a=pow(Math.sin(theta)), b=pow(Math.cos(theta));
+        const weathering=1+.064*Math.cos(theta*9+t)+.072*Math.sin(3*theta+9*t)+plane*.044;
+        const y=(foot+roof)*.5+a*weathering*(roof-foot)*.5+1.1*(pattern()-.5);
+        const z=b*weathering*(29+22*t*t+5*Math.sin(x*.11))+Math.sin(x*.045)*7;
+        const pos=p.clone().addScaledVector(right,x).addScaledVector(up,y).addScaledVector(ahead,z);
+        const shade=clamp(.80+.22*a+.12*plane+.09*Math.sin(8*theta),.35,1.15);
+        span.vertex(pos,t,theta,new T.Color(shade,shade*.86,shade*.79));
+        if(i<rings) {
+          const k=i*segments+j, edge=i*segments+(j+1)%segments;
+          span.index.push(k,k+segments,edge,edge,k+segments,edge+segments);
+        }
+      }
+    }
+    const arch=span.mesh(scene,rock);
+    arch.castShadow=arch.receiveShadow=true;
   }
   const terrain = [...cells.values()].map(cell => {
     const mesh = cell.mesh(scene,rock);
     mesh.geometry.computeBoundingSphere();
     mesh.castShadow = mesh.receiveShadow = true;
-    return mesh;
+    return {mesh,fine:cell.index.length,coarse:cell.coarse.length};
   });
   const chip = new T.IcosahedronGeometry(1), grit = new T.MeshLambertMaterial();
   const talus = boulders.map(batch => batch.build(scene,chip,grit));
@@ -363,9 +576,13 @@ function desert(scene: T.Scene, track: Track): Animate {
   return (time,distance) => {
     const pos = track.sample(distance).position;
     updateValley(pos,time);
-    for (const m of terrain) {
-      const bounds = m.geometry.boundingSphere!;
-      m.visible = bounds.center.distanceToSquared(pos) < (bounds.radius + 1850)**2;
+    for (const {mesh,fine,coarse} of terrain) {
+      const bounds = mesh.geometry.boundingSphere!;
+      const gap=bounds.center.distanceTo(pos)-bounds.radius;
+      mesh.visible=gap<1850;
+      mesh.castShadow=gap<298;
+      if(gap<532) mesh.geometry.setDrawRange(0,fine);
+      else mesh.geometry.setDrawRange(fine,coarse);
     }
     for (const m of talus) {
       const bounds = m.boundingSphere!;
@@ -384,31 +601,49 @@ export function addLandscape(scene: T.Scene, track: Track): Animate {
 
 // Separate diffuse and emission masks keep windows legible in the shade.
 function foundrySkin() {
-  const n=256, random=seededRandom(744);
-  const base=new Uint8Array(n*n*4), light=new Uint8Array(n*n*4);
-  const wall=Array.from({length:64},()=>145+random()*71);
+  const n=512, random=seededRandom(744);
+  const base=new Uint8Array(n*n*4), light=new Uint8Array(n*n*4), relief=new Uint8Array(n*n*4);
+  const wall=Array.from({length:64},()=>153+random()*66);
   const slots=Array.from({length:32*16},()=>random());
   const drip=Array.from({length:n},()=>random());
+  // Recessed cooling fins, raised seams and strip windows share a repeatable tile.
   for(let y=0;y<n;y++) for(let x=0;x<n;x++) {
-    const index=4*(x+y*n), xx=x%32, yy=y%32;
-    const bay=wall[(x>>5)+8*(y>>5)];
-    const seam=xx===0 || yy===0;
-    const edge=xx===1 || yy===31;
-    const aperture=yy>=17 && yy<23 && xx>1 && xx<30;
-    const grille=bay<177 && yy<13 && xx>3 && xx<29;
-    const wear=drip[x]*32*(1-yy/32)+random()*16;
-    const value=seam?69:edge?222:aperture?51:grille?(yy%3===0?114:62):bay-wear;
-    const rust=drip[x]>.8?Math.max(0,19-yy):0;
+    const index=4*(x+y*n), xx=x%64, yy=y%64;
+    const bay=wall[(x>>6)+8*(y>>6)];
+    const seam=Math.min(xx,yy,63-xx,63-yy);
+    const aperture=yy>=34 && yy<45 && xx>4 && xx<60 && bay>171;
+    const grille=bay<183 && yy>5 && yy<(bay>171?29:57) && xx>7 && xx<56;
+    const latch=(xx===6||xx===57)&&(yy===6||yy===57);
+    const conduit=xx>49 && xx<56 && bay>201;
+    const wear=drip[x]*36*(1-yy/64)+random()*16;
+    const cavity=Math.max(0,1-seam*.15);
+    const value=latch?39:seam===0?51:seam===1?225:aperture?42:grille?(yy%4===0?143:56):
+      conduit?(xx===50?215:95):bay-wear-cavity*64;
+    const rust=drip[x]>.73?Math.max(0,30-yy):0;
     base.set([value+rust,value-rust*.5,value-rust,255],index);
-    const slot=slots[(x>>3)+32*(y>>4)];
-    if(aperture && x%8>0 && slot>.52) {
-      light.set(slot>.73 ? [255,185,94,255] : [113,177,203,255],index);
-    }
+    const slot=slots[(x>>4)+32*(y>>5)];
+    if(aperture && x%16>1 && slot>.47 && yy!==37)
+      light.set(slot>.79 ? [255,155,52,255] : [125,193,218,255],index);
+    relief[index]=seam===0||aperture?35:grille?(yy%4===0?162:69):conduit?224:156;
   }
-  return new T.MeshStandardMaterial({
+  // Pack the bump height in red and roughness in green.
+  for(let i=0;i<relief.length;i+=4)relief[i+1]=relief[i]<50?78:Math.min(246,base[i]+47);
+  const surface=texture(relief,n);surface.colorSpace=T.NoColorSpace;
+  const skin=new T.MeshStandardMaterial({
     map:texture(base,n),emissiveMap:texture(light,n),emissive:0xffffff,
-    emissiveIntensity:1.67,roughness:.67,metalness:.35
+    emissiveIntensity:1.6,roughness:.81,roughnessMap:surface,bumpMap:surface,bumpScale:.14,metalness:.42
   });
+  // Stagger the tiles across the skyline and keep storeys at architectural scale.
+  skin.onBeforeCompile=shader=>{
+    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>',`
+      #include <uv_vertex>
+      vec2 panelScale = vec2(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz));
+      vec2 panelUV = uv * max(vec2(.55), panelScale / vec2(67.,91.))
+        + floor(instanceMatrix[3].xz)*.125;
+      vMapUv=vEmissiveMapUv=vBumpMapUv=vRoughnessMapUv=panelUV;
+    `);
+  };
+  return skin;
 }
 
 // Weathered sheet steel for bridge trusses, ducts and rotor cowlings.
@@ -437,6 +672,7 @@ function industrial(scene: T.Scene, track: Track): Animate {
   const palette=[grey,bone,0x99a7af,0x566775,0xbdaf9a,0xaf7461];
   const box=plain(), tube=pipe(10);
   const plumes:T.Vector3[]=[];
+  const details=seededRandom(771);
 
   // A production floor, a middle tier of windowed blocks, then distant arcologies.
   deck.add(new V(0,-66,0),6200,31,6200,0x162633);
@@ -491,6 +727,30 @@ function industrial(scene: T.Scene, track: Track): Animate {
         frames.add(place(height),width+4,5,width+4,dark,yaw);
         frames.add(place(height+6),width*.71,10,width*.82,grey,yaw);
         trim.add(place(height-4),width+1,1.1,width+1,gold,yaw);
+        // Offset extractor hoods, maintenance decks and pipe saddles break the
+        // silhouette of the buildings closest to the racing line.
+        const edge=-width*.5, tint=details()<.54?rust:bone;
+        const span=.54*width, apron=height-11;
+        frames.add(place(apron,edge,0),9,12,span,dark,yaw);
+        frames.add(place(apron+5,edge-3),6,3,span+2,tint,yaw);
+        for(let i=-3;i<=3;i++)
+          frames.add(place(apron-1,edge-4.6,i*span/8),1.8,8,1.1,grey,yaw);
+        for(let y=apron-11;y>-22;y-=25+details()*20) {
+          frames.add(place(y),width+6,2.8,width+6,dark,yaw);
+          frames.add(place(y+1.6),width+7,.6,width+7,tint,yaw);
+          trim.add(place(y-.6,edge-3.1),.45,.58,span*.82,0xffb855,yaw);
+          for(const z of [-1,1]) {
+            frames.add(place(y,edge-2,width*.32*z),6,3.5,6,tint,yaw);
+            frames.beam(place(y-1,edge-3,width*.29*z),place(y-11,edge,width*.43*z),1.5,grey);
+          }
+        }
+        for(let k=0;k<3;k++) {
+          const t=height+8+details()*24, x=width*.19;
+          const z=width*(k-1)*.18;
+          pipes.add(place((height+t)/2,x,z),2.2,t-height,2.2,dark);
+          collars.add(place(t,x,z),2.55,3,2.55,tint);
+          beacons.add(place(t+1.5,x,z),2.35,.57,2.35,gold);
+        }
         for(const z of [-1,1]) {
           frames.add(place(height*.5-17,-width/2,width*.43*z),4,height+39,5,dark,yaw);
           pipes.add(place(height*.5-24,-width/2-1,width*.32*z),2.2,height+48,2.2,rust);
@@ -677,8 +937,9 @@ function steam(scene:T.Scene, sources:T.Vector3[], dust=false) {
         float width=1.-smoothstep(.0,1.,dot(coord,coord));
         float fade=(1.-age)*smoothstep(.0,.09,age);
         #ifdef WIND
-        float gust=.68+.15*sin(coord.x*16.+coord.y*12.+age*7.)+.12*cos(39.*coord.x+24.*coord.y-age*11.);
-        gl_FragColor=vec4(vec3(1.35,.66,.24),width*width*fade*.42*gust);
+        float curl=sin(coord.x*6.+coord.y*8.-age*5.);
+        float gust=.69+.17*sin(coord.x*15.+coord.y*12.+age*7.+curl)+.1*cos(39.*coord.x+24.*coord.y-age*11.+3.*curl);
+        gl_FragColor=vec4(vec3(1.26,.67,.28),width*width*fade*.54*gust);
         #else
         gl_FragColor=vec4(vec3(.55,.61,.67)*(1.+coord.y*.3),width*width*fade*.42);
         #endif
@@ -693,4 +954,3 @@ function steam(scene:T.Scene, sources:T.Vector3[], dust=false) {
   cloud.frustumCulled=false;
   return (time:number) => {material.uniforms.clock.value=time;};
 }
-

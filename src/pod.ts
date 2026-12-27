@@ -3,8 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clamp, seededRandom } from './track';
 import type { Racer } from './race';
 
-export async function loadPod(){
-  const gltf=await new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'vehicles/kestrel.glb');
+export async function loadPod(name:'mantis'|'kestrel'){
+  const gltf=await new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'vehicles/'+name+'.glb');
+  gltf.scene.name=name;
   gltf.scene.traverse(o=>{
     if(!(o instanceof T.Mesh))return;
     o.castShadow=true;o.receiveShadow=true;
@@ -20,14 +21,17 @@ void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.
 const additive={transparent:true,depthWrite:false,blending:T.AdditiveBlending,side:T.DoubleSide};
 const plasma=`
 varying vec2 vUv;
-uniform float clock, power;
+uniform float clock, power, copper;
 void main(){
   float s=vUv.y;
   float pulse=sin(s*27.-clock*36.+2.*sin(vUv.x*31.4+clock*10.));
   float shock=.65+.35*sin(pow(s,.74)*31.-clock*9.);
   vec3 tint=mix(vec3(.005,.36,1.7),vec3(.015,.69,2.9),power);
+  tint=mix(tint,mix(vec3(2.9,.42,.04),vec3(3.45,.87,.08),power),copper);
   tint=mix(tint,vec3(2.3,2.85,3.2),exp(-s*8.)+.12*shock);
-  gl_FragColor=vec4(tint,(.58+.21*pulse+.21*shock)*pow(max(.0,1.-s),1.5));
+  // Keep the turbine slots visible through the first section of the boost plume.
+  float rootGain=1.-.20*power*(1.-smoothstep(.0,.22,s));
+  gl_FragColor=vec4(tint,rootGain*(.43+.15*pulse+.21*shock)*pow(max(.0,1.-s),1.5));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -47,17 +51,19 @@ class Wake {
       if(i)index.push(k-2,k-1,k,k-1,k+1,k);
     }
     g.setIndex(index);g.setAttribute('position',this.positions);g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
-    this.mesh=new T.Mesh(g,new T.ShaderMaterial({...additive,vertexShader,uniforms:{gain:{value:0}},fragmentShader:`
-      varying vec2 vUv;uniform float gain;
+    this.mesh=new T.Mesh(g,new T.ShaderMaterial({...additive,vertexShader,uniforms:{gain:{value:0},copper:{value:0}},fragmentShader:`
+      varying vec2 vUv;uniform float gain,copper;
       void main(){
         float w=abs(vUv.x*2.-1.);
         vec3 tint=mix(vec3(.03,.38,1.5),vec3(.62,2.,3.),exp(-w*12.));
+        tint=mix(tint,vec3(2.7,.47,.065)+vec3(.45,.58,.22)*exp(-w*14.),copper);
         gl_FragColor=vec4(tint,(1.-w)*(1.-vUv.y)*gain);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`}));
     this.mesh.frustumCulled=false;scene.add(this.mesh);
   }
+  setCopper(value:number){this.mesh.material.uniforms.copper.value=value;}
   update(group:T.Group,r:Racer,t:number){
     this.tip.set(this.side*2.56,.24,.52).applyQuaternion(group.quaternion).add(group.position);
     if(r.speed<5||this.history[0].distanceTo(this.tip)>12){
@@ -69,10 +75,10 @@ class Wake {
     this.history[0].copy(this.tip);
     this.mesh.visible=r.speed>20&&r.recovery<=0;
     if(!this.mesh.visible)return;
-    this.mesh.material.uniforms.gain.value=(r.boosting?.82:r.drifting?.46:.2)*Math.min(1,r.speed*.012);
+    this.mesh.material.uniforms.gain.value=(r.boosting?.61:r.drifting?.42:.18)*Math.min(1,r.speed*.012);
     const axis=new T.Vector3(1,0,0).applyQuaternion(group.quaternion);
     this.history.forEach((p,i)=>{
-      const w=(r.boosting?.55:.31)*(1-i/this.samples);
+      const w=(r.boosting?.43:.28)*(1-i/this.samples);
       this.positions.setXYZ(i*2,p.x-axis.x*w,p.y-axis.y*w,p.z-axis.z*w);
       this.positions.setXYZ(i*2+1,p.x+axis.x*w,p.y+axis.y*w,p.z+axis.z*w);
     });
@@ -83,7 +89,7 @@ class Wake {
 export class Pod {
   group=new T.Group();
   private jets:T.Mesh[]=[];
-  private jetMaterial=new T.ShaderMaterial({...additive,vertexShader,fragmentShader:plasma,uniforms:{clock:{value:0},power:{value:0}}});
+  private jetMaterial=new T.ShaderMaterial({...additive,vertexShader,fragmentShader:plasma,uniforms:{clock:{value:0},power:{value:0},copper:{value:0}}});
   private wakes:Wake[]=[];
   private shadow:T.Mesh;
   private field?:T.Mesh<T.SphereGeometry,T.ShaderMaterial>;
@@ -92,17 +98,25 @@ export class Pod {
   private air?:T.LineSegments<T.BufferGeometry,T.LineBasicMaterial>;
   private rotor?:T.ShaderMaterial;
   private power=0;
+  private hull?:T.Group;
+  fit(model:T.Group,r:Racer){
+    if(this.hull)this.group.remove(this.hull);
+    this.hull=model.clone();
+    const copper=model.name==='mantis'?1:0;
+    this.jetMaterial.uniforms.copper.value=copper;
+    for(const wake of this.wakes)wake.setCopper(copper);
+    this.light?.color.setHex(copper?0xff7228:0x36baff);
+    if(r.id!==0)this.hull.traverse(o=>{
+      if(o instanceof T.Mesh&&['Jade','Celadon','Porcelain','Vermilion'].includes(o.material.name)){
+        o.material=o.material.clone();
+        o.material.color.set(o.material.name==='Vermilion'?0x222836:r.color);
+      }
+    });
+    this.group.add(this.hull);
+  }
   constructor(scene:T.Scene,model:T.Group|undefined,r:Racer){
     const hero=r.id===0;
-    if(model){
-      const hull=model.clone();
-      if(!hero)hull.traverse(o=>{
-        if(o instanceof T.Mesh&&['Porcelain','Vermilion'].includes(o.material.name)){
-          o.material=o.material.clone();o.material.color.set(o.material.name==='Porcelain'?r.color:0x222836);
-        }
-      });
-      this.group.add(hull);
-    }
+    if(model&&!hero)this.fit(model,r);
     if(!hero)this.group.scale.setScalar(.83);
     scene.add(this.group);
     const nozzle=new T.CylinderGeometry(.055,.71,1,18,1,true);
@@ -126,7 +140,7 @@ export class Pod {
       }`}));
     this.link.position.set(0,.33,3.56);this.link.rotation.x=-.47;this.group.add(this.link);
     this.shadow=new T.Mesh(new T.PlaneGeometry(9.8,13),new T.ShaderMaterial({
-      transparent:true,depthWrite:false,vertexShader,fragmentShader:`
+      transparent:true,depthWrite:false,side:T.DoubleSide,vertexShader,fragmentShader:`
       varying vec2 vUv;void main(){
         vec2 uv=vec2(abs(vUv.x-.5),vUv.y);
         vec2 engine=(uv-vec2(.26,.71))*vec2(6.,3.4);
@@ -168,18 +182,19 @@ export class Pod {
     const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(lines,3));
     this.air=new T.LineSegments(g,new T.LineBasicMaterial({color:0xb0f6ff,transparent:true,depthWrite:false,blending:T.AdditiveBlending}));
     this.group.add(this.air);
+    if(model)this.fit(model,r);
   }
   update(r:Racer,t:number,dt:number,height:number,roll:number,motion:boolean){
     this.shadow.position.y=(-height+.075)/this.group.scale.y;
     this.shadow.position.x=Math.sin(roll)*this.shadow.position.y;
     this.shadow.rotation.set(Math.PI/2,0,-roll,'ZXY');
     if(this.rotor)this.rotor.uniforms.phase.value+=dt*(1.4+r.speed*.078);
-    this.power=T.MathUtils.damp(this.power,r.boosting?1:0,10,dt);
+    this.power=T.MathUtils.damp(this.power,r.boosting?.67+.33*clamp(r.boost/25,0,1):0,10,dt);
     this.jetMaterial.uniforms.clock.value=this.link.material.uniforms.clock.value=t;
     this.jetMaterial.uniforms.power.value=this.power;
     this.jets.forEach((jet,i)=>{
       jet.scale.x=jet.scale.y=(i===2?.44:1)*(.53+clamp(r.speed*.0033,0,.3)+this.power*.17);
-      jet.scale.z=(i===2?.31:1)*(.49+r.speed*.014+this.power*3.2+.13*Math.sin(47*t+i));
+      jet.scale.z=(i===2?.31:1)*(.49+r.speed*.011+this.power*2.2+.13*Math.sin(47*t+i));
     });
     for(const wake of this.wakes)wake.update(this.group,r,t);
     if(this.field&&this.light&&this.air){

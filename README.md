@@ -2,9 +2,16 @@
 
 [Play in your browser](https://nitrous-git.github.io/RIFT-RUNNER/)
 
-Race the **Kestrel 07** against five rivals across two laps. Hold **W + Shift** during the countdown for a boosted start. The turbines reach 518 km/h under normal thrust and 778 km/h in overdrive. Drift through a bend or pass a rival cleanly to recharge.
+Pick the **Mantis 09** or the **Kestrel 07** and race five rivals over two laps. Hold **W + Shift** through the countdown for a boosted start. The Mantis and Kestrel share the same handling and speed limits.
 
-![Kestrel 07 accelerating alongside a rival at The Spindle](docs/screenshots/spindle.jpg)
+- **907 km/h at full surge.** A boosted launch reaches 400 km/h in 0.47 seconds.
+- **778 km/h with an empty meter.** Keep holding Shift to stay in boost. You never have to wait for a cooldown.
+- **Drift to refill on the move.** Hold Space and steer through a bend, even while boosting. Clean overtakes restore 25% surge. Lifting off boost restores 34% per second.
+- **518 km/h on throttle alone.** Brake to tighten your line or avoid shutters.
+
+![Mantis 09 in the garage](docs/screenshots/mantis.jpg)
+
+![Mantis 09 at full surge on The Spindle](docs/screenshots/spindle.jpg)
 
 ## Circuits
 
@@ -14,9 +21,9 @@ Race the **Kestrel 07** against five rivals across two laps. Hold **W + Shift** 
 | [Sunder Mesa](https://nitrous-git.github.io/RIFT-RUNNER/?circuit=desert) | 6.53 km | Sandstone arches, drifting sand and a high desert pass |
 | [Iron Tide](https://nitrous-git.github.io/RIFT-RUNNER/?circuit=industrial) | 7.27 km | Turbine halls, steam plumes and elevated shipyard turns |
 
-Click a course or use the arrow keys on the starting screen. Each circuit has three sectors, 24 ordered checkpoints per lap, two moving shutters and an exposed bridge.
+Choose either vehicle below the course list. [Launch with the Kestrel](https://nitrous-git.github.io/RIFT-RUNNER/?craft=kestrel) for blue exhaust and a low-profile hull. Click a course or use the arrow keys on the starting screen. Each circuit has three sectors, 24 ordered checkpoints per lap, two moving shutters and an exposed bridge.
 
-![Boosting out of a sandstone arch on Sunder Mesa](docs/screenshots/desert.jpg)
+![Racing through the sandstone canyon on Sunder Mesa](docs/screenshots/desert.jpg)
 
 ## Controls
 
@@ -25,8 +32,8 @@ Click a course or use the arrow keys on the starting screen. Each circuit has th
 | W / Up | Accelerate |
 | S / Down | Brake |
 | A / D or Left / Right | Steer |
-| Space + steer | Drift and charge boost |
-| Shift + throttle | Boost |
+| Space + steer | Drift and charge surge |
+| Shift + throttle | Unlimited boost |
 | R | Recover at the last checkpoint with a charge penalty |
 | Escape | Pause or resume |
 | Enter | Start or activate the focused menu option |
@@ -41,13 +48,13 @@ Use a hardware-accelerated WebGL 2 browser. The included `dist/` runs without in
 node tools/serve.mjs --open
 ```
 
-Open <http://127.0.0.1:4173/> if the browser does not launch. Keep the server open while playing. The model loads over HTTP, so opening the HTML directly from disk is unsupported.
+Open <http://127.0.0.1:4173/> if the browser does not launch. Keep the server open while playing. Vehicle geometry loads over HTTP, so opening the HTML directly from disk is unsupported.
 
 ![Twin turbine drive at maximum boost in Iron Tide](docs/screenshots/industrial.jpg)
 
 ## Rendering and settings
 
-High uses an HDR scene buffer, a procedural sky and matching reflection probe, soft shadows, emissive bloom, ACES filmic tone mapping, FXAA, exhaust refraction and peripheral speed blur. A lighter direct-rendering path is used when HDR targets are unavailable. Low bypasses the postprocessing chain and the dynamic shadow pass. Both settings adapt resolution to frame time. Reduced motion cuts camera banking and switches off speed blur, boost zoom, streaks and impact shake.
+High uses an HDR scene buffer, a procedural sky and matching reflection probe, soft shadows, half-resolution ambient occlusion and sun shafts, emissive bloom, ACES filmic tone mapping, FXAA, exhaust refraction and peripheral speed blur. A lighter direct-rendering path is used when HDR targets are unavailable. Low bypasses the postprocessing chain and the dynamic shadow pass. Both settings adapt resolution to frame time. Reduced motion cuts camera banking and switches off speed blur, boost zoom, streaks and impact shake.
 
 ## Development
 
@@ -64,12 +71,13 @@ The production output uses relative URLs. Deploy the contents of `dist/` togethe
 
 ### Blender vehicle pipeline
 
-Run the following command from the root with Blender 5.3. It rebuilds `public/vehicles/kestrel.glb` and optionally writes an editable Blender scene. The script resets the background session before generating the vehicle.
+Run either generator from the root with Blender 5.3. Each one resets its background session, rebuilds the corresponding GLB under `public/vehicles/` and optionally saves the editable scene.
 
 ```sh
+blender -b -t 4 --factory-startup -P tools/build_mantis.py -- --source mantis.blend
 blender -b -t 4 --factory-startup -P tools/build_pod.py -- --source kestrel.blend
 ```
 
-The model uses eight material batches and 31,188 triangles. The script bakes ambient occlusion and wear into vertex colors. Engine and coupler coordinates in `src/pod.ts` match the exported model's Y-up, +Z-forward space. Rebuild the site after exporting.
+Mantis 09 uses 53,100 triangles and Kestrel 07 uses 31,188. Each model uses eight material batches. Both scripts bake ambient occlusion and wear into vertex colors. Engine and coupler coordinates in `src/pod.ts` match the exported model's Y-up, +Z-forward space. Rebuild the site after exporting.
 
 See [validation and limitations](docs/VALIDATION.md) and [licenses](docs/LICENSES.md).

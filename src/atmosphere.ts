@@ -3,9 +3,9 @@ import { seededRandom, type CircuitId } from './track';
 
 // Palette in display sRGB. The sky, light rig and prefiltered reflection probe share a sun direction.
 const weather = {
-  spindle: {fog:0x7791ac, top:0x071c35, sun:0xffd09a, key:4.1, bounce:0x59657d, density:.00086, dir:[-.52,.32,1], moon:[.39,.295,1], radius:.315},
-  desert: {fog:0xf8c39c, top:0x24669b, sun:0xffdfa8, key:4.65, bounce:0xae6441, density:.00116, dir:[.74,.47,.6], moon:[-.32,.32,1], radius:.19},
-  industrial: {fog:0x92b1c4, top:0x294162, sun:0xffe6ce, key:3.9, bounce:0x614c46, density:.00122, dir:[-.72,.44,.64], moon:[.32,.36,1], radius:.09}
+  spindle: {fog:0x87a0b9, top:0x132e47, sun:0xffd09a, key:4.1, bounce:0x59657d, density:.00086, dir:[-.52,.32,1], moon:[.39,.295,1], radius:.315},
+  desert: {fog:0xf3d2b5, top:0x397fbc, sun:0xffe6ca, key:4.25, bounce:0xc09070, density:.00131, dir:[.74,.47,.6], moon:[-.32,.32,1], radius:.19},
+  industrial: {fog:0x94aab4, top:0x243855, sun:0xffd8b5, key:3.9, bounce:0x614c46, density:.00122, dir:[-.42,.29,.85], moon:[.32,.36,1], radius:.09}
 };
 const skyFragment = `
 varying vec3 ray;
@@ -36,12 +36,12 @@ void main(){
   c+=vec3(.36,.53,.74)*exp(-abs(md-1.)*76.)*.5*smoothstep(.0,.23,h);
   if(d.y>.01){
     vec2 p=d.xz/(h+.025)*vec2(3.2,5.4);
-    float f=clouds(p+clouds(.45*p)*1.9);
+    float f=clouds(p+clouds(.45*p)*1.9)*.83+.17*clouds(p*2.4+clouds(p*.72)*3.);
     float mask=smoothstep(.44-storm,.68-storm,f)*smoothstep(.01,.18,h);
-    vec3 cloud=mix(horizon*.47,keyColor*1.7,clamp((f-.41)*3.+mu*.3,0.,1.));
+    vec3 cloud=mix(horizon*.67,keyColor*1.56,clamp((f-.41)*3.+mu*.3,0.,1.));
     c=mix(c,cloud,mask*.73);
   }
-  c+=keyColor*(.46*pow(mu,6.)+1.4*pow(mu,78.)+6.*pow(mu,1500.)+16.*smoothstep(.99982,.9999,mu));
+  c+=keyColor*(.46*pow(mu,6.)+1.04*pow(mu,78.)+6.*pow(mu,1500.)+16.*smoothstep(.99982,.9999,mu));
   c=mix(c,horizon*.22,smoothstep(.04,.58,-d.y));
   gl_FragColor=vec4(c,1.);
   #include <tonemapping_fragment>
@@ -60,13 +60,13 @@ export class Atmosphere {
     this.direction=new T.Vector3(...w.dir).normalize();
     this.sun=new T.DirectionalLight(w.sun,w.key);
     this.sun.castShadow=true;
-    this.sun.shadow.mapSize.set(1536,1536);
-    Object.assign(this.sun.shadow.camera,{left:-61,right:61,top:61,bottom:-61,near:1,far:450});
+    this.sun.shadow.mapSize.set(2048,2048);
+    Object.assign(this.sun.shadow.camera,{left:-69,right:69,top:69,bottom:-69,near:1,far:450});
     this.sun.shadow.camera.updateProjectionMatrix();
     this.sun.shadow.bias=-.00022;
     this.sun.shadow.normalBias=.055;
     this.follow(new T.Vector3());
-    scene.add(this.sun,this.sun.target,new T.HemisphereLight(0xd3e6ff,w.bounce,1.38));
+    scene.add(this.sun,this.sun.target,new T.HemisphereLight(0xd3e6ff,w.bounce,1.5));
     const fill=new T.DirectionalLight(0xb6dcff,.75);
     fill.position.set(.2,.6,-1);scene.add(fill);
     const data=new Uint8Array(256*256);
@@ -93,7 +93,7 @@ export class Atmosphere {
     env.add(this.sky.clone());
     this.probe=gen.fromScene(env,0,.1,8000);
     this.scene.environment=this.probe.texture;
-    this.scene.environmentIntensity=.64;
+    this.scene.environmentIntensity=.72;
     gen.dispose();
   }
   follow(focus:T.Vector3){

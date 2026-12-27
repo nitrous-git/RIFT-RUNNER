@@ -25,7 +25,7 @@ function paintTexture(ctx:CanvasRenderingContext2D) {
 
 // Fabricate one seamless tile of the guideway. RGB of the second drawing
 // stores relief, roughness, and metalness, so the gloss follows the paint.
-function deckFinish(theme:Theme) {
+function deckFinish(theme:Theme,repeats:number) {
   const size=1024, ink=canvas(size,size), surface=canvas(size,size);
   const random=seededRandom(214);
   // Sand-blasted metal returns a broader highlight than the wet dock plates.
@@ -126,8 +126,8 @@ function deckFinish(theme:Theme) {
       b[i+1]+=n*2;
       const gust=wind[(x+y*2)&1023]*.1+wind[(2*x+y*5)&1023]*.045;
       if(desert){
-        // Wind pushes sand against the rail and scours the racing line.
-        const sand=Math.min(.98,Math.max(0,.34+Math.max(0,.68-edge/340)+gust*.72+
+        // A light film of grit remains under the larger wind deposits.
+        const sand=Math.min(.88,Math.max(0,.21+Math.max(0,.53-edge/285)+gust*.72+
           stain*.33+grain*.41+wind[(x*7+y)&1023]*.07));
         const ochre=(193+n*1.2)*Math.min(1,ao+.2);
         a[i]+=(ochre-a[i])*sand; a[i+1]+=(ochre*.75-a[i+1])*sand;
@@ -135,12 +135,19 @@ function deckFinish(theme:Theme) {
         b[i+1]+=(210-b[i+1])*sand; b[i+2]*=1-sand;
         normals[i]+=(128+grain*33-normals[i])*sand;
         normals[i+1]+=(128+stain*25-normals[i+1])*sand;
+        // Save slanted ripples and broken edges until all the relief
+        // differences have been read from the packed texture's red channel.
+        normals[i+3]=128+gust*256+wind[(x*5+y*12)&1023]*19+
+          wind[(x*13+y*29)&1023]*10+stain*58+grain*55;
       }else{
         // Discontinuous patches of lubricant near dock expansion joints.
         const oil=Math.max(0,Math.min(1,(stain*.36+gust+grain*.06-.128)*9));
         a[i]*=1-oil*.34; a[i+1]*=1-oil*.32; a[i+2]*=1-oil*.24;
         b[i+1]+=(65-b[i+1])*oil;
       }
+    }
+    if(desert)for(let i=0;i<b.length;i+=4){
+      b[i]=normals[i+3]; normals[i+3]=255;
     }
     ink.putImageData(albedo,0,0); surface.putImageData(physical,0,0);
   }
@@ -153,8 +160,29 @@ function deckFinish(theme:Theme) {
     tex.wrapS=tex.wrapT=T.RepeatWrapping;
     tex.anisotropy=8;
   }
-  return new T.MeshStandardMaterial({map,normalMap,roughnessMap:packed,metalnessMap:packed,
+  const material=new T.MeshStandardMaterial({map,normalMap,roughnessMap:packed,metalnessMap:packed,
     metalness:1, roughness:1, vertexColors:true});
+  if(desert)material.onBeforeCompile=shader=>{
+    // The plate tile repeats every 32 m. Drive drift widths independently
+    // with the continuous lap coordinate so successive shoulders vary.
+    shader.fragmentShader=shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
+      #include <metalnessmap_fragment>
+      float margin = min(vMapUv.x, 1.0 - vMapUv.x);
+      float gust = texelRoughness.r - 0.5;
+      float lap = vMapUv.y * ${2*Math.PI/repeats};
+      float reach = 0.135 + 0.104 * sin(lap * 43.0 + vMapUv.x * 9.0)
+                          + 0.081 * sin(lap * 105.0 - vMapUv.x * 4.0)
+                          + 0.047 * sin(lap * 239.0 + vMapUv.x * 7.0);
+      float deposit = smoothstep(-0.08, 0.05, reach + gust * 0.34 - margin)
+                    * (1.0 - smoothstep(0.235, 0.33, margin));
+      vec3 sand = vec3(0.71,0.43,0.216) * vColor.r * (1.0 + gust * 0.64)
+                * (0.53 + 0.47 * smoothstep(0.0, 0.085, margin));
+      diffuseColor.rgb = mix(diffuseColor.rgb, sand, deposit * 0.96);
+      roughnessFactor = mix(roughnessFactor, 0.93, deposit);
+      metalnessFactor *= 1.0 - deposit;
+    `);
+  };
+  return material;
 }
 
 function deck(scene:T.Scene,track:Track,theme:Theme) {
@@ -180,24 +208,108 @@ function deck(scene:T.Scene,track:Track,theme:Theme) {
   g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
   g.setIndex(indices); g.computeVertexNormals();
-  const road=new T.Mesh(g,deckFinish(theme));
+  const road=new T.Mesh(g,deckFinish(theme,repeats));
   road.receiveShadow=true; scene.add(road);
+}
+
+// A trim sheet shared by rail guards, die-cast supports and signal housings.
+// Keep panel relief in the normal map so overlaps and grazing light stay legible.
+function casingFinish() {
+  const n=256, random=seededRandom(1921);
+  const tint=new Uint8ClampedArray(n*n*4), orm=new Uint8ClampedArray(n*n*4);
+  const height=new Float32Array(n*n), normals=new Uint8ClampedArray(n*n*4);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const index=y*n+x,i=index*4, vx=Math.min(x,255-x), vy=Math.min(y,255-y);
+    const grain=random()-.5, edge=Math.min(vx,vy);
+    const seam=Math.min(Math.abs(vx-13),Math.abs(vy-13));
+    const rivet=Math.hypot(vx-26,vy-26);
+    const vent=vx>54 && vy>26 && vy<43;
+    const wear=grain*26+Math.sin(x*13)*6+Math.sin((x+y)*.11)*5;
+    let luma=206+wear, h=grain*.15;
+    if(edge<13){luma+=22; h+=.45;}
+    if(seam<=2){luma=seam===2?239:91;h-=seam===2?0:2;}
+    if(rivet<6){luma=rivet<4?245:66;h+=rivet<4?2:-1;}
+    if(vent){luma=x%9<6?65:196;h-=x%9<6?2:.2;}
+    if(vx===44 || vy===50){luma-=31; h-=.4;}
+    const rust=Math.max(0,Math.sin(.13*x+.04*y)*.2+Math.cos(y*.06)*.32+grain*.6-.29);
+    tint[i]=luma; tint[i+1]=luma-72*rust; tint[i+2]=luma-105*rust; tint[i+3]=255;
+    orm[i+1]=132+wear+rust*110-h*16;
+    orm[i+2]=158-rust*180;
+    orm[i+3]=255; height[index]=h;
+  }
+  for(let i=0;i<n*n;i++){
+    const x=(height[(i-1)&65535]-height[(i+1)&65535])*.39;
+    const y=(height[(i-n)&65535]-height[(i+n)&65535])*.39;
+    const inv=127/Math.sqrt(1+x*x+y*y);
+    normals[i*4]=128+x*inv; normals[i*4+1]=128+y*inv;
+    normals[i*4+2]=128+inv; normals[i*4+3]=255;
+  }
+  const texture=(bytes:Uint8ClampedArray)=>{
+    const t=new T.DataTexture(new Uint8Array(bytes.buffer),n,n);
+    t.wrapS=t.wrapT=T.RepeatWrapping;
+    t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+    t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;
+    return t;
+  };
+  const packed=texture(orm);
+  return new T.MeshStandardMaterial({map:texture(tint),normalMap:texture(normals),
+    roughnessMap:packed,metalnessMap:packed,metalness:1,roughness:1});
+}
+
+// Twenty-six flat faces. The bevels catch highlights even as the housing turns
+// away from the key light. Reuse this mesh for all cast parts and optical lenses.
+function housing() {
+  const p:number[]=[],uv:number[]=[],indices:number[]=[];
+  const bevel=.42, axes=[0,1,2], signs=[-1,1];
+  const corner=(axis:number,a:number,b:number,c:number)=>
+    new T.Vector3(a*bevel,b*bevel,c*bevel).setComponent(axis,[a,b,c][axis]*.5);
+  function face(points:T.Vector3[],axis:number){
+    const [a,b,c]=points;
+    const normal=b.clone().sub(a).cross(c.clone().sub(a));
+    if(normal.dot(a)<0)points.reverse();
+    const base=p.length/3;
+    for(const v of points){
+      p.push(v.x,v.y,v.z);
+      uv.push(.5+v.getComponent((axis+1)%3),.5+v.getComponent((axis+2)%3));
+    }
+    for(let i=2;i<points.length;i++)indices.push(base,base+i-1,base+i);
+  }
+  for(const axis of axes)for(const s of signs){
+    const v=[1,1,1];v[axis]=s;
+    const b=(axis+1)%3,c=(axis+2)%3;
+    const point=(k:number)=>corner(k,v[0],v[1],v[2]);
+    face([[1,1],[1,-1],[-1,-1],[-1,1]].map(([i,j])=>{
+      v[b]=i;v[c]=j;return point(axis);
+    }),axis);
+    for(const t of signs){
+      v[b]=t;v[c]=1;const a1=point(axis),b1=point(b);
+      v[c]=-1;face([a1,b1,point(b),point(axis)],axis);
+    }
+  }
+  for(const a of signs)for(const b of signs)for(const c of signs)
+    face(axes.map(k=>corner(k,a,b,c)),0);
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(p,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g.setIndex(indices);g.computeVertexNormals();return g;
 }
 
 // Cross-sections follow the bank and width of the simulation at both ends,
 // including the exposed bridge where the collision rails disappear.
-function rails(scene:T.Scene,track:Track,theme:Theme) {
+function rails(scene:T.Scene,track:Track,theme:Theme,steel:T.MeshStandardMaterial) {
   const solid={p:[] as number[],c:[] as number[],i:[] as number[]};
+  const uv:number[]=[];
   const lamps={p:[] as number[],c:[] as number[],i:[] as number[]};
   const tint=new T.Color();
   function strip(a:Frame,b:Frame,side:number,x:number,y:number,x2:number|null,y2:number,color:number,lit=false) {
     const data=lit?lamps:solid, base=data.p.length/3;
-    tint.setHex(color); if(lit)tint.multiplyScalar(3.6);
+    tint.setHex(color); if(lit)tint.multiplyScalar(2.25);
     for(const f of [a,b])for(let j=0;j<2;j++){
       const dx=j?x2:x;
       const offset=dx===null?0:f.width/2+dx;
       const p=f.position.clone().addScaledVector(f.right,side*offset).addScaledVector(f.up,j?y2:y);
       data.p.push(p.x,p.y,p.z); data.c.push(tint.r,tint.g,tint.b);
+      if(!lit)uv.push(f===a?0:1,j);
     }
     if(side>0)data.i.push(base,base+2,base+1,base+1,base+2,base+3);
     else data.i.push(base,base+1,base+2,base+1,base+3,base+2);
@@ -213,10 +325,13 @@ function rails(scene:T.Scene,track:Track,theme:Theme) {
         strip(a,b,side,-.04,.03,1.3,.03,i%4===0?warning:ivory,true);
         strip(a,b,side,1.3,.03,1.3,-.36,graphite);
       }else{
-        strip(a,b,side,-.04,-.18,.23,.65,graphite);
-        strip(a,b,side,.23,.65,.28,.87,i%8===0?graphite:theme.light,true);
-        strip(a,b,side,.28,.87,.38,1.24,i%12===0?alloy:ivory);
-        strip(a,b,side,.38,1.24,1.3,1.24,alloy);
+        strip(a,b,side,-.04,-.18,.12,.45,0x495966);
+        strip(a,b,side,.12,.45,.29,.57,alloy);
+        strip(a,b,side,.29,.57,.32,.73,graphite);
+        strip(a,b,side,.32,.73,.33,.88,i%8===0?graphite:theme.light,true);
+        strip(a,b,side,.33,.88,.20,1.04,graphite);
+        strip(a,b,side,.20,1.04,.34,1.26,i%12===0?alloy:ivory);
+        strip(a,b,side,.34,1.26,1.3,1.24,0x697982);
         strip(a,b,side,1.3,1.24,1.3,-.36,0x34414c);
       }
     }
@@ -226,21 +341,32 @@ function rails(scene:T.Scene,track:Track,theme:Theme) {
     g.setAttribute('position',new T.Float32BufferAttribute(data.p,3));
     g.setAttribute('color',new T.Float32BufferAttribute(data.c,3));
     g.setIndex(data.i); if(data===solid)g.computeVertexNormals();
-    const mat=data===solid
-      ?new T.MeshStandardMaterial({vertexColors:true,roughness:.46,metalness:.53})
-      :new T.MeshBasicMaterial({vertexColors:true});
+    if(data===solid)g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    const mat=data===solid?steel.clone():new T.MeshBasicMaterial();
+    mat.vertexColors=true;
     const m=new T.Mesh(g,mat);
     m.castShadow=m.receiveShadow=data===solid;
     scene.add(m);
   }
 }
 
-// Group by stretch of circuit, not by prop. All the girders, cleats, arrow
-// boards, and light assemblies in a stretch share just two draw calls.
+// Main silhouettes stay visible on distant stretches. Smaller hydraulic rams,
+// hinges, catwalks and cable runs only draw near the current racing corridor.
+type Part={matrix:T.Matrix4,color:T.Color};
 class Structures {
-  parts:{matrix:T.Matrix4,color:T.Color}[][]=Array.from({length:12},()=>[]);
+  parts:Part[][]=Array.from({length:24},()=>[]);
+  pipes:Part[][]=Array.from({length:20},()=>[]);
+  tube(f:Frame) {
+    const bin=this.pipes[Math.floor(f.u*this.pipes.length)];
+    return (x:number,y:number,z:number,ex:number,ey:number,ez:number,r:number,color:number)=>{
+      const p=new T.Vector3((x+ex)/2,(y+ey)/2,(z+ez)/2).applyQuaternion(f.rotation).add(f.position);
+      const axis=new T.Vector3(ex-x,ey-y,ez-z),length=axis.length();
+      const q=f.rotation.clone().multiply(new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),axis.normalize()));
+      bin.push({matrix:new T.Matrix4().compose(p,q,new T.Vector3(r,length,r)),color:new T.Color(color)});
+    };
+  }
   place(f:Frame) {
-    const bin=2*Math.floor(f.u*6);
+    const bin=2*Math.floor(f.u*12);
     return (x:number,y:number,z:number,w:number,h:number,d:number,color:number,angle=0,lit=false)=>{
       const p=new T.Vector3(x,y,z).applyQuaternion(f.rotation).add(f.position);
       const q=f.rotation.clone();
@@ -249,28 +375,80 @@ class Structures {
       this.parts[bin+Number(lit)].push({matrix,color:new T.Color(color)});
     };
   }
-  build(scene:T.Scene) {
-    const geometry=new T.BoxGeometry();
-    const steel=new T.MeshStandardMaterial({metalness:.45,roughness:.45});
-    const light=new T.MeshBasicMaterial({color:new T.Color(4,4,4)});
-    this.parts.forEach((parts,index)=>{
+  build(scene:T.Scene,steel:T.MeshStandardMaterial) {
+    const cast=housing(), distant=new T.BoxGeometry(), cylinder=new T.CylinderGeometry(1,1,1,12);
+    const satin=new T.MeshStandardMaterial({metalness:.73,roughness:.32});
+    const light=new T.MeshBasicMaterial({color:new T.Color(3.1,3.1,3.1)});
+    const nearby:{batch:T.InstancedMesh;u:number}[]=[];
+    const housings:{batch:T.InstancedMesh;u:number}[]=[];
+    const batchParts=(parts:Part[],geometry:T.BufferGeometry,material:T.Material)=>{
       if(!parts.length)return;
-      const batch=new T.InstancedMesh(geometry,index%2?light:steel,parts.length);
+      const batch=new T.InstancedMesh(geometry,material,parts.length);
       parts.forEach((part,i)=>{
         batch.setMatrixAt(i,part.matrix); batch.setColorAt(i,part.color);
       });
-      batch.castShadow=batch.receiveShadow=index%2===0;
+      batch.castShadow=material===steel; batch.receiveShadow=material!==light;
       batch.computeBoundingSphere(); scene.add(batch);
+      return batch;
+    };
+    this.parts.forEach((parts,index)=>{
+      const batch=batchParts(parts,cast,index%2?light:steel);
+      if(batch)housings.push({batch,u:(Math.floor(index/2)+.5)/12});
     });
+    this.pipes.forEach((parts,index)=>{
+      const batch=batchParts(parts,cylinder,satin);
+      if(batch)nearby.push({batch,u:(index+.5)/this.pipes.length});
+    });
+    return (distance:number,length:number)=>{
+      const position=(distance/length)%1;
+      // The same instance matrices work with both LODs. At this distance the
+      // chamfers are subpixel, but keep the full silhouette and lamp color.
+      for(const {batch,u} of housings){
+        const delta=((u-position+1.5)%1-.5)*length;
+        batch.geometry=delta>-length/24-70&&delta<length/24+450?cast:distant;
+      }
+      for(const {batch,u} of nearby){
+        const delta=((u-position+1.5)%1-.5)*length;
+        batch.visible=delta>-length*.025-55&&delta<length*.025+390;
+      }
+    };
+  }
+}
+
+function hinge(structures:Structures,f:Frame,x:number,y:number,z:number,r:number) {
+  const tube=structures.tube(f);
+  tube(x,y,z,x,y,z-.26,r,0x14222f);
+  tube(x,y,z-.26,x,y,z-.37,r*.84,0xabbcc0);
+  tube(x,y,z-.37,x,y,z-.43,r*.62,0x253947);
+  tube(x,y,z-.43,x,y,z-.51,r*.35,0x869798);
+  for(let j=0;j<6;j++){
+    const a=x+Math.cos(j*Math.PI/3)*r*.73,b=y+Math.sin(j*Math.PI/3)*r*.73;
+    tube(a,b,z-.37,a,b,z-.44,r*.09,0x263542);
+  }
+}
+
+function catwalk(structures:Structures,f:Frame,y:number,z:number){
+  const tube=structures.tube(f);
+  for(const h of [.64,1.35])tube(-19,y+h,z,19,y+h,z,.074,0xa2aeb6);
+  for(let i=-9;i<=9;i++)tube(i*2,y-.24,z,i*2,y+1.4,z,.09,alloy);
+  for(const side of [-1,1]){
+    for(let j=0;j<7;j++){
+      const x=(2.5+j*2.4)*side;
+      tube(x,y-.1,z,x+side*1.15,y-1.52,z,.13,alloy);
+      tube(x+side*1.15,y-1.52,z,x+side*2.4,y-.1,z,.13,alloy);
+    }
   }
 }
 
 function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sector:number) {
   const f=track.sample(track.length*sector/3), put=structures.place(f);
+  const tube=structures.tube(f);
   const accent=new T.Color(theme.paint).getHex();
   put(0,16.5,0,44,5.6,5,graphite);
   put(0,19.5,0,47,.62,5.6,alloy);
   put(0,13.6,0,39,.45,5.7,alloy);
+  catwalk(structures,f,19.77,-2.18);
+  for(const y of [13.78,19.32])tube(-17,y,-2.85,17,y,-2.85,.12,ivory);
   for(const side of [-1,1]) {
     const x=side*20;
     put(x,7,0,4.8,24,6.4,graphite);
@@ -281,6 +459,14 @@ function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sect
     put(side*22.8,13,0,1.6,20,4,ivory,side*-.16);
     put(side*16.8,11,0,1.3,8.7,5,alloy,side*.66);
     put(side*16.8,11,-2.56,.22,6.6,.2,theme.light,side*.66,true);
+    hinge(structures,f,side*17.9,9.3,-3.25,1.12);
+    hinge(structures,f,side*15.9,13.6,-2.92,.79);
+    for(const k of [-1,1]){
+      const u=x+k*1.72;
+      tube(u,0,-3.75,u,18,-3.75,.22,0x647982);
+      for(let j=0;j<5;j++)tube(u,j*3.4,-3.75,u,j*3.4+.48,-3.75,.32,graphite);
+      tube(u,6,-3.75,u,8,-3.75,.25,0xdfe3dc);
+    }
     for(let j=0;j<4;j++){
       put(x,17+j*.62,-3.34,3.8,.3,.6,alloy);
       put(side*(12+j*2),19.9,0,1.1,.8,5,graphite);
@@ -292,7 +478,8 @@ function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sect
   if(!sector) {
     put(0,12.4,0,11,2.1,2,graphite);
     for(let j=-2;j<=2;j++){
-      put(j*2,12.4,-1.04,1.65,1.5,.2,alloy);
+      tube(j*2,12.4,-.9,j*2,12.4,-1.17,.88,alloy);
+      tube(j*2,12.4,-1.17,j*2,12.4,-1.24,.74,graphite);
     }
   }
   const ctx=canvas(1536,256);
@@ -306,6 +493,10 @@ function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sect
   ctx.fillText(sector===0?theme.title:track.sectors[sector],883,142,1150);
   ctx.fillStyle='#accbd7';ctx.font='bold 36px monospace';
   ctx.fillText(sector===0?'R I F T L I N E     / /     S T A R T    +    F I N I S H':'R I F T L I N E     / /     '+theme.title,883,206);
+  ctx.fillStyle='#06132240';
+  for(let y=0;y<256;y+=5)ctx.fillRect(0,y,1536,1);
+  ctx.fillStyle='#d0f5ff';
+  for(let i=0;i<7;i++)ctx.fillRect(1496-i*14,12,9,20);
   const sign=new T.Mesh(new T.PlaneGeometry(30,5),
     new T.MeshBasicMaterial({map:paintTexture(ctx),color:new T.Color(1.65,1.65,1.65)}));
   sign.position.copy(f.position).addScaledVector(f.up,16.6).addScaledVector(f.tangent,-2.57);
@@ -315,13 +506,13 @@ function portal(scene:T.Scene,track:Track,structures:Structures,theme:Theme,sect
 // Read the simulation's countdown directly so pause and replay stay in sync.
 function launchLights(scene:T.Scene,track:Track) {
   const f=track.frames[0];
-  const lights=new T.InstancedMesh(new T.BoxGeometry(1.23,1.1,.19),
+  const lights=new T.InstancedMesh(new T.CylinderGeometry(.61,.64,.19,24).rotateX(Math.PI/2),
     new T.MeshBasicMaterial({color:new T.Color(4,4,4)}),5);
   lights.position.copy(f.position);
   lights.quaternion.copy(f.rotation);
   const standby=new T.Color(0x263138), ready=new T.Color(0xff5310), go=new T.Color(0x28ffad);
   for(let i=0;i<5;i++){
-    lights.setMatrixAt(i,new T.Matrix4().makeTranslation(4-2*i,12.4,-1.19));
+    lights.setMatrixAt(i,new T.Matrix4().makeTranslation(4-2*i,12.4,-1.31));
     lights.setColorAt(i,ready);
   }
   scene.add(lights);
@@ -373,13 +564,14 @@ function startingGrid(scene:T.Scene,track:Track) {
 export function addRaceway(scene:T.Scene,track:Track) {
   const theme=themes[track.id], structures=new Structures();
   deck(scene,track,theme);
-  rails(scene,track,theme);
+  const steel=casingFinish();
+  rails(scene,track,theme,steel);
   startingGrid(scene,track);
   for(let sector=0;sector<3;sector++)portal(scene,track,structures,theme,sector);
   const accent=new T.Color(theme.paint).getHex();
   const random=seededRandom(8325);
   for(let d=12,j=0;d<track.length;d+=16,j++) {
-    const f=track.sample(d),put=structures.place(f),half=f.width/2;
+    const f=track.sample(d),put=structures.place(f),tube=structures.tube(f),half=f.width/2;
     const exposed=f.u>.47&&f.u<.56;
     if(j%3===0){
       put(0,-3.4,0,f.width+8,2.4,3.6,graphite);
@@ -388,24 +580,37 @@ export function addRaceway(scene:T.Scene,track:Track) {
     }
     if(exposed)continue;
     for(const s of [-1,1]){
-      put(s*(half+.85),.15,0,1.38,2.65,1.45,graphite);
-      put(s*(half+.85),1.51,0,1.45,.2,1.36,j%3===0?warning:0xb3c1cb,0,true);
+      const edge=s*(half+.85);
+      put(edge,.21,0,1.44,2.42,1.55,0x374652);
+      tube(edge,1.32,0,edge,1.55,0,.69,alloy);
+      tube(edge,1.54,0,edge,1.73,0,.56,graphite);
+      // A small framed lens instead of illuminating the entire guard.
+      put(edge,1.61,-.38,.77,.22,.47,j%3===0?warning:0xa4c5d1,0,true);
+      tube(edge,1.72,0,edge,1.82,0,.57,0x8d9a9c);
+      for(const z of [-.51,.51])
+        tube(edge-s*.62,.32,z,edge-s*.57,1.49,z,.095,alloy);
       // A close, high-frequency visual reference along the outside of bends.
       // Never place a pole next to the unprotected edges of the skyway.
       if(j%4!==0 && f.curvature*s<-.001 && j%7!==2){
         const x=s*(half+1.5);
-        put(x,2.5,0,.24,4.5,.42,graphite,-s*.13);
-        put(x+s*.21,4,-.24,.28,1.5,.18,theme.light,-s*.13,true);
+        tube(x-s*.27,.35,0,x+s*.27,4.8,0,.15,0x82919b);
+        tube(x-s*.27,.35,0,x-s*.05,2.35,0,.23,graphite);
+        put(x+s*.21,4,-.24,.21,1.42,.14,theme.light,-s*.13,true);
+        tube(x+s*.27,4.68,0,x+s*.3,4.93,0,.26,accent);
       }
     }
     // Keep the shutter approach and sector timing structures unobstructed.
     if([0,1/3,2/3,1,...GATES].some(u=>Math.abs(f.u-u)*track.length<31))continue;
     if(j%4===0 && j%7!==2 && Math.abs(f.curvature)>.0016){
       const s=-Math.sign(f.curvature), x=s*(half+3.6);
-      put(x,3.25,0,6.7,4.4,.55,graphite);
-      put(x,1,.72,1.15,5,1,alloy);
+      put(x,3.25,0,6.9,4.5,.55,alloy);
+      put(x,3.25,-.24,6.67,4.18,.23,graphite);
+      for(const k of [-1,1]){
+        tube(x+k*1.98,-.95,.52,x+k*1.98,4.7,.52,.22,alloy);
+        tube(x+k*2.97,1.6,-.37,x+k*2.97,4.9,-.37,.06,0x7f8e98);
+      }
       for(let i=-1;i<=1;i++)for(const k of [-1,1])
-        put(x+i*1.98,3.25+k*.77,-.36,2.22,.54,.21,0xffa425,s*k*.95,true);
+        put(x+i*1.98,3.25+k*.77,-.48,2.22,.45,.21,0xffa425,s*k*.95,true);
     }
     // Different construction rhythms for the refinery, canyon and shipyard.
     // Preserve sight lines through the centres of bends.
@@ -430,6 +635,23 @@ export function addRaceway(scene:T.Scene,track:Track) {
         put(x+s*2.7,height*.44,0,.84,height,1.3,rust,-s*.24);
         for(let i=0;i<4;i++)put(x,1.42+i*.86,-3.29,3.3,.42,.6,graphite);
         const span=4+random()*7, h=Math.max(12,Math.min(15,height*.75));
+        hinge(structures,f,x,h,-1.52,.88);
+        const tip=x-s*span*.71;
+        tube(x,height-.6,-1.3,tip,h+.52,-1.3,.107,alloy);
+        tube(x,h-.2,-1.4,x-s*.29*span,h+.14,-1.4,.19,0x7b8589);
+        tube(x-s*.29*span,h+.14,-1.4,tip,h+.48,-1.4,.11,0xebebe3);
+        for(const k of [-1,1]){
+          const offset=x+k*1.76;
+          tube(offset,.06,-3.12,offset,5.1,-3.12,.18,0xb8bec1);
+          tube(offset,.06,-3.12,offset,1.65,-3.12,.29,graphite);
+          tube(offset,3.78,-3.12,offset,4.23,-3.12,.25,accent);
+          tube(x+k*.66,4.4,-1.05,x+k*.66,height*.93,-1.05,.13,0xadb3b4);
+        }
+        for(let i=1;i<6;i++){
+          const a=(i-1)/5,b=i/5;
+          tube(x+s*(i%2?0:1.6+a*2),height*a*.88,-.45,
+            x+s*(i%2?1.6+b*2:0),height*b*.88,-.45,.16,alloy);
+        }
         put(x-s*span*.3,h,0,span,.88,2.6,graphite,s*-.14);
         put(x-s*span*.3,h+.32,-1.39,span,.32,.3,accent,s*-.14);
         put(x-s*span*.58,h-.14,-.3,span*.33,.29,2.2,theme.light,s*-.14,true);
@@ -454,6 +676,15 @@ export function addRaceway(scene:T.Scene,track:Track) {
       put(x,11,0,4.3,.95,5.1,alloy);
       put(x,11.7,0,3.6,.42,4.7,theme.light,0,true);
       put(x,14,0,3.9,5.6,4.3,graphite);
+      hinge(structures,f,s*19.15,12.45,-2.57,1.05);
+      hinge(structures,f,s*13.65,17.55,-2.33,.83);
+      for(const k of [-1,1]){
+        const u=x+k*1.32;
+        tube(u,.65,-2.4,u,10.8,-2.4,.185,0x98a3ab);
+        for(let i=0;i<4;i++)tube(u,1+i*2.75,-2.4,u,1.4+i*2.75,-2.4,.25,graphite);
+        tube(s*18.1,13.7+k*.7,-2.25,s*14.6,16.6+k*.7,-2.25,.12,ivory);
+      }
+      tube(s*24.9,20.68,0,s*11.7,20.36,0,.17,alloy);
       put(s*16.4,15,0,2,10.8,4.2,alloy,s*.86);
       put(s*16.4,15,-2.25,.48,8,.3,theme.light,s*.86,true);
       for(let i=0;i<5;i++)put(x,12.5+i*.77,-2.26,3.6,.31,.4,alloy);
@@ -461,6 +692,7 @@ export function addRaceway(scene:T.Scene,track:Track) {
       put(s*25,18,-2,1,5,.35,accent,-s*.14);
     }
     if(bridge){
+      catwalk(structures,f,20.22,-2.36);
       put(0,19,0,42,2.1,4,graphite);
       put(dominant*13,21,0,9,2.2,4,alloy);
       put(dominant*13,21,-2.14,7.5,1.23,.34,graphite);
@@ -474,6 +706,9 @@ export function addRaceway(scene:T.Scene,track:Track) {
       }
     }
   }
-  structures.build(scene);
-  return launchLights(scene,track);
+  const nearby=structures.build(scene,steel), lights=launchLights(scene,track);
+  return (race:Race)=>{
+    nearby(race.player.distance,track.length);
+    lights(race);
+  };
 }

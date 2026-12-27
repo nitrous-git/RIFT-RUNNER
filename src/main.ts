@@ -9,6 +9,11 @@ import { AudioEngine } from './audio';
 import { loadPod } from './pod';
 import { Optics } from './optics';
 
+const vehicles=[
+  {id:'mantis',name:'MANTIS 09',type:'VECTOR TURBINES'},
+  {id:'kestrel',name:'KESTREL 07',type:'ION TURBINES'}
+] as const;
+type Vehicle=typeof vehicles[number];
 const circuits = [
   {id:'spindle',name:'THE SPINDLE',region:'ORBITAL REFINERY'},
   {id:'desert',name:'SUNDER MESA',region:'RED SAND CANYONS'},
@@ -26,32 +31,34 @@ interface Settings { volume:number; muted:boolean; motion:boolean; quality:'low'
 const app=document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML=`<div class="loading" id="loading">INITIALIZING FLIGHT SYSTEMS…</div><canvas id="scene" aria-label="Three-dimensional anti-gravity race"></canvas>
 <section class="screen menu" id="menu">
-  <header class="topline"><div class="brand"><i></i><i></i><i></i> RIFTLINE <span>/</span> RACING</div><div class="build">AG SERIES &nbsp;&nbsp; / &nbsp;&nbsp; 07</div></header>
+  <header class="topline"><div class="brand"><i></i><i></i><i></i> RIFTLINE <span>/</span> RACING</div><div class="build">AG SERIES &nbsp;&nbsp; / &nbsp;&nbsp; OPEN CLASS</div></header>
   <div class="menu-content">
     <h1>RIFT<em>//</em><span>RUNNER</span></h1>
     <div class="eyebrow">SELECT CIRCUIT</div>
     <div class="circuits">${circuits.map(({id,name,region},i)=>`<button type="button" data-track="${id}" aria-pressed="${initial.id===id}"><b>0${i+1}</b>${routeIcon(tracks[i])}<span>${name}<small>${region}</small></span><i>${(tracks[i].length/1000).toFixed(2)} KM</i></button>`).join('')}</div>
+    <div class="garage" aria-label="Select vehicle">${vehicles.map(v=>`<button type="button" data-vehicle="${v.id}"><i></i>${v.name}</button>`).join('')}</div>
     <div class="menu-actions"><button id="play" class="action primary play">START RACE <b>↗</b></button></div>
     <button class="small-link" data-action="controls">FLIGHT CONTROLS</button><span style="margin:0 14px;color:#587581">/</span><button class="small-link" data-action="settings">SETTINGS</button>
   </div>
-  <div class="world-caption"><strong>KESTREL <em>07</em></strong><p>TWIN TURBINE &nbsp; / &nbsp; AG POD</p></div>
+  <div class="world-caption"><strong><span id="model-name"></span></strong><p id="model-type"></p></div>
   <footer class="bottomline"><span>2 LAPS &nbsp; / &nbsp; 6 PILOTS</span><span>WASD PILOT &nbsp;·&nbsp; SPACE DRIFT &nbsp;·&nbsp; SHIFT BOOST</span></footer>
 </section>
 <section class="hud hidden" id="hud" aria-label="Race telemetry">
   <div class="hud-top"><div class="hud-left"><div><div class="hud-label">POSITION</div><div class="position"><span id="position">6</span><small> / 6</small></div></div><div><div class="hud-label">LAP</div><div class="lap"><span id="lap">1</span><small> / 2</small></div></div></div><div class="clock"><div class="hud-label">RACE TIME</div><strong id="timer">00:00.00</strong><br><button id="pause-button" class="pause-button" aria-label="Pause race">Ⅱ &nbsp; ESC</button></div></div>
   <div class="leaderboard" id="leaderboard"></div><div class="turn-guide" id="turn-guide">PREPARE FOR LAUNCH</div><div class="notice" id="notice" aria-live="polite"></div><div class="center-message" id="countdown"></div>
-  <div class="hud-bottom"><div><div class="sector-no" id="sector-no">SECTOR 01 / 03</div><div class="sector" id="sector">IGNITION DOCKS</div><div class="route"><span id="route"></span></div><div class="guide">W ACCELERATE &nbsp; A / D STEER &nbsp; SPACE DRIFT &nbsp; SHIFT BOOST</div></div><div class="telemetry"><div class="speed"><span id="speed">000</span><small>KM/H</small></div><div class="boost-head"><span id="boost-label">BOOST / SHIFT</span><span id="boost-value">65%</span></div><div class="boost-meter"><span id="boost"></span></div></div></div>
+  <div class="hud-bottom"><div><div class="sector-no" id="sector-no">SECTOR 01 / 03</div><div class="sector" id="sector">IGNITION DOCKS</div><div class="route"><span id="route"></span></div><div class="guide">W ACCELERATE &nbsp; A / D STEER &nbsp; SPACE DRIFT &nbsp; SHIFT BOOST</div></div><div class="telemetry"><div class="speed"><span id="speed">000</span><small>KM/H</small></div><div class="boost-head"><span id="boost-label">SURGE / SHIFT</span><span id="boost-value">100%</span></div><div class="boost-meter"><span id="boost"></span></div></div></div>
   <div class="touch-controls"><div class="touch-cluster"><button data-key="KeyA" aria-label="Steer left">◀</button><button data-key="KeyD" aria-label="Steer right">▶</button><button data-key="Space">DRIFT</button></div><div class="touch-cluster"><button data-key="ShiftLeft">BOOST</button><button data-key="KeyS">BRAKE</button><button data-key="KeyW">THRUST</button></div></div>
 </section>
 <div class="impact" id="impact"></div>
 <section class="screen modal hidden" id="pause"><div class="panel"><div class="eyebrow">FLIGHT SUSPENDED</div><h2>Take a breath.</h2><p>The circuit will wait. Your race clock is paused.</p><div class="stack"><button class="action primary" data-action="resume">RESUME RACE ↗</button><button class="action" data-action="restart">RESTART RACE</button><button class="action" data-action="settings">SETTINGS</button><button class="action" data-action="controls">FLIGHT CONTROLS</button><button class="action" data-action="quit">MAIN MENU</button></div></div></section>
 <section class="screen modal hidden" id="settings"><div class="panel"><div class="eyebrow">FLIGHT SYSTEMS</div><h2>Make it yours.</h2><label class="settings-row"><span>Master volume<small>Engines, effects & original synth score</small></span><input id="volume" type="range" min="0" max="100" aria-label="Master volume"></label><label class="settings-row"><span>Mute sound</span><input type="checkbox" id="mute"></label><label class="settings-row"><span>Reduced motion<small>Less camera roll, shake & boost FOV</small></span><input type="checkbox" id="motion"></label><label class="settings-row"><span>Render quality<small>High enables soft shadows, HDR and bloom</small></span><select id="quality"><option value="high">High</option><option value="low">Low</option></select></label><div class="actions"><button class="action primary" data-action="back">BACK</button></div></div></section>
-<section class="screen modal hidden" id="controls"><div class="panel"><div class="eyebrow">KESTREL 07 / PILOT BRIEFING</div><h2>Own your line.</h2><div class="controls-grid"><span><b class="key">W</b> <b class="key">↑</b></span><span>Throttle — hold to accelerate</span><span><b class="key">S</b> <b class="key">↓</b></span><span>Brake — slow before tight turns</span><span><b class="key">A D</b> <b class="key">← →</b></span><span>Steer across the track</span><span><b class="key">SPACE</b></span><span>Drift + steer to charge boost</span><span><b class="key">SHIFT</b></span><span>Boost — spend charge for speed</span><span><b class="key">R</b></span><span>Recover to your last checkpoint</span><span><b class="key">ESC</b></span><span>Pause / resume</span></div><p>Countersteer into bends to resist outward drift. Pass either side of amber shutters. The mid-course bridge has exposed edges: falling costs progress and boost. Clean overtakes recharge your boost.</p><div class="actions"><button class="action primary" data-action="back">GOT IT</button></div></div></section>
+<section class="screen modal hidden" id="controls"><div class="panel"><div class="eyebrow">PILOT BRIEFING</div><h2>Own your line.</h2><div class="controls-grid"><span><b class="key">W</b> <b class="key">↑</b></span><span>Throttle — hold to accelerate</span><span><b class="key">S</b> <b class="key">↓</b></span><span>Brake — slow before tight turns</span><span><b class="key">A D</b> <b class="key">← →</b></span><span>Steer across the track</span><span><b class="key">SPACE</b></span><span>Drift + steer to recharge surge</span><span><b class="key">SHIFT</b></span><span>Hold for unlimited boost</span><span><b class="key">R</b></span><span>Recover to your last checkpoint</span><span><b class="key">ESC</b></span><span>Pause / resume</span></div><p>Countersteer into bends to resist outward drift. Pass either side of amber shutters. Hold Shift with throttle to sustain 778 km/h. Surge adds up to 130 km/h. Drift, pass cleanly or release boost to refill. Stay centered on the exposed bridge.</p><div class="actions"><button class="action primary" data-action="back">GOT IT</button></div></div></section>
 <section class="screen modal hidden" id="results"><div class="panel"><div class="eyebrow">CIRCUIT COMPLETE</div><h2 id="result-title">Across the fracture.</h2><div class="result-place" id="result-place"></div><div class="result-stats"><div><div class="stat-label">RACE TIME</div><strong id="result-time"></strong></div><div><div class="stat-label">BEST LAP</div><strong id="result-lap"></strong></div></div><table class="result-table" aria-label="Finishing standings"><tbody id="result-rows"></tbody></table><p id="result-note"></p><div class="actions"><button class="action primary" data-action="restart">RACE AGAIN ↗</button><button class="action" data-action="quit">MAIN MENU</button></div></div></section>`;
 const element=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 
 class GameApp {
-  track=initial;race=new Race(this.track);world:World;optics:Optics;
+  track=initial;race:Race;world:World;optics:Optics;
+  vehicle:Vehicle;pod:T.Group;
   surge=0;launch=0;previousSpeed=0;cameraOffset=new T.Vector3();
   audio=new AudioEngine();input:Input;
   renderer:T.WebGLRenderer;camera=new T.PerspectiveCamera(67,innerWidth/innerHeight,.3,14000);
@@ -68,11 +75,17 @@ class GameApp {
     this.impact=Math.max(0,this.impact-delta*2);element('impact').style.opacity=String(this.impact);
     this.hudClock+=delta;if(this.hudClock>.06){this.updateHUD();this.hudClock=0;}
     const rush=this.settings.motion&&this.race.phase==='racing'
-      ?clamp((this.race.player.speed-62)/250+this.surge*.59+this.launch*.18,0,1.1):0;
-    this.optics.render(this.world.scene,this.camera,delta,rush,this.world.crafts[0].group,this.visualTime);this.animation=requestAnimationFrame(this.frame);
+      ?clamp((this.race.player.speed-62)/250+this.surge*.44+this.launch*.18,0,1.1):0;
+    this.optics.render(this.world.scene,this.camera,delta,rush,this.world.crafts[0].group,this.visualTime,this.world.sky.direction);this.animation=requestAnimationFrame(this.frame);
   };
-  constructor(readonly pod:T.Group){
-    this.world=new World(this.track,pod);
+  constructor(readonly fleet:T.Group[]){
+    if(!fleet.length)throw new Error('Unable to load the vehicle models.');
+    const requested=new URLSearchParams(location.search).get('craft');
+    this.pod=fleet.find(v=>v.name===requested)??fleet[0];
+    this.vehicle=vehicles.find(v=>v.id===this.pod.name)!;
+    this.race=new Race(this.track,this.vehicle.name);
+    this.world=new World(this.track,this.pod,fleet);
+    this.updateGarage();
     try{const saved=JSON.parse(localStorage.getItem('rift-settings')??'{}') as Partial<Settings>;if(typeof saved.volume==='number')this.settings.volume=clamp(saved.volume,0,1);if(typeof saved.muted==='boolean')this.settings.muted=saved.muted;if(typeof saved.motion==='boolean')this.settings.motion=saved.motion;if(saved.quality==='low'||saved.quality==='high')this.settings.quality=saved.quality;}catch{ /* Private browsing may disable persistence. */ }
     this.renderer=new T.WebGLRenderer({canvas:element<HTMLCanvasElement>('scene'),antialias:true,powerPreference:'high-performance'});
     this.renderer.outputColorSpace=T.SRGBColorSpace;this.renderer.toneMapping=T.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.03;
@@ -85,15 +98,37 @@ class GameApp {
   choose(id:CircuitId){
     if(id===this.track.id||this.race.phase!=='menu')return;
     const track=tracks.find(t=>t.id===id)!;
-    const next=new World(track,this.pod);
+    const next=new World(track,this.pod,this.fleet);
     this.world.dispose();
-    this.world=next;this.track=track;this.race=new Race(track);
+    this.world=next;this.track=track;this.race=new Race(track,this.vehicle.name);
     this.world.motion=this.settings.motion;this.world.sky.bake(this.renderer);
     this.cameraReady=false;this.accumulator=0;
     document.querySelectorAll<HTMLButtonElement>('[data-track]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.track===id)));
     const url=new URL(location.href);url.searchParams.set('circuit',id);history.replaceState(null,'',url);
   }
+  updateGarage(){
+    document.querySelectorAll<HTMLButtonElement>('[data-vehicle]').forEach(b=>{
+      b.disabled=!this.fleet.some(m=>m.name===b.dataset.vehicle);
+      b.setAttribute('aria-pressed',String(this.vehicle.id===b.dataset.vehicle));
+    });
+    element('model-name').textContent=this.vehicle.name;
+    element('model-type').textContent=this.vehicle.type+'   /   AG POD';
+  }
+  selectPod(id:string){
+    const model=this.fleet.find(v=>v.name===id);
+    if(!model||this.pod===model||this.race.phase!=='menu')return;
+    this.pod=this.world.model=model;
+    this.vehicle=vehicles.find(v=>v.id===id)!;
+    this.race=new Race(this.track,this.vehicle.name);
+    this.world.crafts[0]?.fit(model,this.race.player);
+    this.updateGarage();
+    const url=new URL(location.href);url.searchParams.set('craft',id);history.replaceState(null,'',url);
+  }
   bindUI(){
+    document.querySelectorAll<HTMLButtonElement>('[data-vehicle]').forEach(b=>b.addEventListener('click',()=>{
+      this.selectPod(b.dataset.vehicle!);
+      element('play').focus({preventScroll:true});
+    }));
     document.querySelectorAll<HTMLButtonElement>('[data-track]').forEach(b=>b.addEventListener('click',()=>{this.choose(b.dataset.track as CircuitId);element('play').focus({preventScroll:true});}));
     element('play').addEventListener('click',()=>this.start());element('pause-button').addEventListener('click',()=>this.pause());
     document.querySelectorAll<HTMLButtonElement>('[data-action]').forEach(b=>b.addEventListener('click',()=>{
@@ -128,7 +163,7 @@ class GameApp {
     const scope=this.modal??(p==='paused'?'pause':p==='finished'?'results':p==='menu'?'menu':null);if(scope)(scope==='menu'?element('play'):element(scope).querySelector<HTMLButtonElement>('button'))?.focus({preventScroll:true});
   }
   toast(text:string,duration=2){element('notice').textContent=text;this.noticeUntil=this.race.time+duration;}
-  events(){for(const event of this.race.events){if(event.racer!==0)continue;switch(event.kind){case'collision':case'gate':this.impact=.8;this.audio.tone(72,.2,'sawtooth',.2);if(event.kind==='gate')this.toast('SHUTTER IMPACT / SPEED LOST',1.4);break;case'recover':this.toast('RECOVERY / CHECKPOINT RESET');break;case'lap':this.toast('FINAL LAP / MAKE IT COUNT',3);this.audio.tone(660,.3);break;case'pass':this.toast('CLEAN OVERTAKE / +9 BOOST',1.5);this.audio.tone(880,.12);break;case'finish':this.audio.tone(1046,.7,'triangle',.2);break;}}}
+  events(){for(const event of this.race.events){if(event.racer!==0)continue;switch(event.kind){case'collision':case'gate':this.impact=.8;this.audio.tone(72,.2,'sawtooth',.2);if(event.kind==='gate')this.toast('SHUTTER IMPACT / SPEED LOST',1.4);break;case'recover':this.toast('RECOVERY / CHECKPOINT RESET');break;case'lap':this.toast('FINAL LAP / MAKE IT COUNT',3);this.audio.tone(660,.3);break;case'pass':this.toast('CLEAN OVERTAKE / +25 SURGE',1.5);this.audio.tone(880,.12);break;case'finish':this.audio.tone(1046,.7,'triangle',.2);break;}}}
   updateCamera(dt:number){
     const p=this.race.player, f=this.track.sample(p.distance);
     const origin=this.world.crafts[0].group.position, motion=this.settings.motion;
@@ -156,12 +191,12 @@ class GameApp {
       }
     }else{
       // Smooth the local chase offset only. Damping the world position causes speed-dependent lag.
-      const extra=motion?p.speed*.003+this.launch*.85:0;
+      const extra=motion?p.speed*.0015+this.launch*.74:0;
       const portrait=Math.max(0,1.12/aspect-1);
-      desired.copy(f.tangent).multiplyScalar(-11.5-extra-portrait*6).addScaledVector(f.up,5.45+portrait*2-this.launch*.3);
+      desired.copy(f.tangent).multiplyScalar(-11.5-extra-portrait*6).addScaledVector(f.up,5.86+portrait*2-this.launch*.3);
       desired.addScaledVector(f.right,motion?-p.lateralVelocity*.047:0);
       look.copy(this.track.point(p.distance+22,p.lane*.8,2.42));
-      const fov=60+(motion?p.speed*.045+this.surge*6+this.launch*3+(p.drifting?2:0):0);
+      const fov=60+(motion?p.speed*.036+this.surge*4.2+this.launch*3+(p.drifting?2:0):0);
       this.camera.fov=this.cameraReady?T.MathUtils.damp(this.camera.fov,fov,6,dt):fov;
     }
     if(!this.cameraReady)this.cameraOffset.copy(desired);
@@ -172,9 +207,9 @@ class GameApp {
     if(this.cameraReady)this.camera.up.lerp(up,1-Math.exp(-dt*7));else this.camera.up.copy(up);
     this.cameraReady=true;this.camera.lookAt(look);this.camera.updateProjectionMatrix();
   }
-  updateHUD(){const p=this.race.player,rank=ranking(this.race.racers),sector=this.track.sector(p.distance);element('position').textContent=String(rank.findIndex(r=>r.id===0)+1);element('lap').textContent=String(Math.min(2,p.lapTimes.length+1));element('timer').textContent=formatTime(this.race.time);element('speed').textContent=String(Math.round(p.speed*3.6)).padStart(3,'0');element('boost').style.width=`${p.boost}%`;element('boost-value').textContent=`${Math.floor(p.boost)}%`;element('boost-label').textContent=p.boosting?'BOOST ACTIVE':p.drifting?'DRIFT / CHARGING':'BOOST / SHIFT';element('hud').classList.toggle('boosting',p.boosting);
+  updateHUD(){const p=this.race.player,rank=ranking(this.race.racers),sector=this.track.sector(p.distance);element('position').textContent=String(rank.findIndex(r=>r.id===0)+1);element('lap').textContent=String(Math.min(2,p.lapTimes.length+1));element('timer').textContent=formatTime(this.race.time);element('speed').textContent=String(Math.round(p.speed*3.6)).padStart(3,'0');element('boost').style.width=`${p.boost}%`;element('boost-value').textContent=`${Math.floor(p.boost)}%`;element('boost-label').textContent=p.drifting?'DRIFT / RECHARGE':p.boosting?(p.boost>.01?'BOOST + SURGE':'BOOST / UNLIMITED'):'SURGE / SHIFT';element('hud').classList.toggle('boosting',p.boosting);
     element('sector').textContent=this.track.sectors[sector];element('sector-no').textContent=`SECTOR 0${sector+1} / 03`;element('route').style.width=`${wrap(p.distance,this.track.length)/this.track.length*100}%`;
-    element('leaderboard').innerHTML=rank.map((r,i)=>`<div class="leader-row ${r.id===0?'you':''}"><b>${i+1}</b><span>${r.id===0?'KESTREL 07':r.name}</span><i>${r.id===0?'YOU':r.finishedAt!==null?'FIN':`${Math.abs(r.distance-p.distance)<1?'':r.distance>p.distance?'+':'−'}${Math.round(Math.abs(r.distance-p.distance))}m`}</i></div>`).join('');
+    element('leaderboard').innerHTML=rank.map((r,i)=>`<div class="leader-row ${r.id===0?'you':''}"><b>${i+1}</b><span>${r.id===0?this.vehicle.name:r.name}</span><i>${r.id===0?'YOU':r.finishedAt!==null?'FIN':`${Math.abs(r.distance-p.distance)<1?'':r.distance>p.distance?'+':'−'}${Math.round(Math.abs(r.distance-p.distance))}m`}</i></div>`).join('');
     const count=element('countdown');if(this.race.phase==='countdown'){const n=Math.max(1,Math.ceil(this.race.countdown));count.innerHTML=`${n}<small>HOLD W / READY TO LAUNCH</small>`;if(n!==this.lastCount){this.audio.tone(n===1?660:440,.13);this.lastCount=n;}}else if(this.race.time<1.2&&this.race.phase==='racing')count.innerHTML='GO<small>FIND YOUR LINE</small>';else count.textContent='';
     if(this.race.time>this.noticeUntil)element('notice').textContent='';
     let guidance='FULL THROTTLE';const future=this.track.sample(p.distance+p.speed*.91+24);if(Math.abs(future.curvature)>.0015)guidance=future.curvature<0?'TURN RIGHT ››':'‹‹ TURN LEFT';if(Math.abs(future.curvature)>.004)guidance='TIGHT BEND / BRAKE';
@@ -183,4 +218,5 @@ class GameApp {
   results(){const p=this.race.player,rank=ranking(this.race.racers),place=rank.findIndex(r=>r.id===0)+1;const suffix=['ST','ND','RD','TH','TH','TH'][place-1];element('result-title').textContent=place===1?'The circuit is yours.':'Across the fracture.';element('result-place').innerHTML=`${String(place).padStart(2,'0')}<small> ${suffix} / 6</small>`;element('result-time').textContent=formatTime(p.finishedAt??this.race.time);element('result-lap').textContent=formatTime(Math.min(...p.lapTimes));element('result-rows').innerHTML=rank.map((r,i)=>`<tr class="${r.id===0?'you':''}"><td>${String(i+1).padStart(2,'0')}</td><td>${r.name}</td><td>${r.finishedAt!==null?formatTime(r.finishedAt):`${Math.round(2*this.track.length-r.distance)}m TO FINISH`}</td></tr>`).join('');element('result-note').textContent=`${p.impacts} impacts · Lap 1 ${formatTime(p.lapTimes[0])} · Lap 2 ${formatTime(p.lapTimes[1])}. Unfinished rivals are ranked by progress at your finish.`;}
   dispose(){cancelAnimationFrame(this.animation);window.removeEventListener('resize',this.resize);this.input.dispose();this.world.dispose();this.optics.dispose();this.renderer.dispose();this.audio.dispose();}
 }
-loadPod().then(pod=>new GameApp(pod)).catch(error=>{console.error(error);app.innerHTML=`<div class="error"><h1>Flight systems unavailable</h1><p>This game needs WebGL 2 and hardware acceleration. Try a current desktop browser with graphics acceleration enabled.</p><p id="error-detail"></p><button onclick="location.reload()">Retry</button></div>`;element('error-detail').textContent=error instanceof Error?error.message:String(error);});
+Promise.all(vehicles.map(v=>loadPod(v.id).catch(error=>{console.warn(v.name,error);return null;})))
+  .then(models=>new GameApp(models.filter((v):v is T.Group=>v!==null))).catch(error=>{console.error(error);app.innerHTML=`<div class="error"><h1>Flight systems unavailable</h1><p>This game needs WebGL 2 and hardware acceleration. Try a current desktop browser with graphics acceleration enabled.</p><p id="error-detail"></p><button onclick="location.reload()">Retry</button></div>`;element('error-detail').textContent=error instanceof Error?error.message:String(error);});
